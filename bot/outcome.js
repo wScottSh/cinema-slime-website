@@ -3,7 +3,8 @@
 //
 //   { kind: 'curated', change: 'added' | 'renamed' | 'unchanged', entry, title, url,
 //     meta, total, createdAt, previousSlug?, ignoredName? }
-//   { kind: 'episode', change: 'created' | 'exists', episodeId, url, title? }   see EPISODE; title is the editor's, else the mention's
+//   { kind: 'episode', change: 'created' | 'exists', episodeId, url, title?, solo? }   see EPISODE; title is the editor's, else the mention's;
+//                                                   solo: { forName } for a solo Episode, forName null when it is the author's
 //   { kind: 'standardized', change: 'standardized' | 'unchanged', dryRun,
 //     rows: [{ title, from, to }], published, verified? }   CLI only, see STANDARDIZED
 //   { kind: 'refused', reason, ...detail }          see REFUSED
@@ -20,6 +21,7 @@ export const HELP = [
   '`slug:the-slug` picks the address for a new Essay. `name:"Display Name"` (straight or curly quotes) names an author the site has not credited yet.',
   '`<link> rename slug:new-slug` changes a listed Essay\'s address (the old link keeps working).',
   'Mention me with a Craig recording link (`https://craig.horse/rec/<id>?key=<key>`) to start a podcast Episode from it. Any other text in the message becomes its title.',
+  '`solo <Episode title>` starts a solo Episode, with no Craig recording, for you. `solo @someone <Episode title>` starts it for them.',
 ].join('\n');
 
 // Discord rejects a message over 2000 characters. card.js later appends a
@@ -41,6 +43,10 @@ const CURATED = {
 const EPISODE = {
   created: (o) => `Got the Craig audio for ${o.title ? `**${o.title}**` : 'a new Episode'}. Don't upload any video yet. I'll post where to upload once its folders are ready.`,
   exists: (o) => `That Craig recording already has an Episode.\n${o.url}`,
+  'solo-created': (o) => (o.solo.forName
+    ? `Started the solo Episode **${o.title}** for ${o.solo.forName}. Don't upload anything yet. I'll post where ${o.solo.forName} should upload their camera and mic files once its folder is ready.`
+    : `Started the solo Episode **${o.title}**. Don't upload anything yet. I'll post where to upload your camera and mic files once its folder is ready.`),
+  'solo-exists': (o) => `That solo Episode is already started.\n${o.url}`,
 };
 
 const REFUSED = {
@@ -73,7 +79,7 @@ const FAILED = {
   'editor-cert': () => 'The podcast editor\'s certificate doesn\'t match the pinned fingerprint, so I sent it nothing. If its certificate was replaced, update `intake.certSha256` in the bot\'s config.',
   'editor-auth': () => 'The podcast editor refused my intake secret, so nothing was started. The droplet\'s `cspod-intake-secret` credential must match the editor\'s CSPOD_INTAKE_SECRET.',
   'editor-response': (o) => `The podcast editor gave an answer I don't understand (${o.detail}), so I can't say whether an Episode was started.`,
-  'intake-off': () => 'Starting Episodes from Craig links isn\'t set up on this bot: it needs `intake` in its config and the `cspod-intake-secret` credential. Essay links still work.',
+  'intake-off': () => 'Starting podcast Episodes (from a Craig link or with `solo`) isn\'t set up on this bot: it needs `intake` in its config and the `cspod-intake-secret` credential. Essay links still work.',
   internal: (o) => `Something broke (${o.detail}). Mentioning me again is safe; \`journalctl -u cinemaslime-bot\` on the droplet has the details.`,
 };
 
@@ -85,6 +91,9 @@ const UNKNOWN = {
   'rename-needs-slug': () => 'Rename needs the new address: `<link> rename slug:new-slug`.',
   'craig-needs-key': () => 'That Craig link has no key. Paste the whole link Craig sent, `?key=` included.',
   'two-links': () => 'One link per mention, please. Mention me once for each.',
+  'solo-needs-title': () => 'A solo Episode needs a title: `solo <Episode title>`.',
+  'solo-many-people': () => 'A solo Episode is for one person. Mention at most one other user: `solo @someone <Episode title>`.',
+  'solo-unknown-user': () => 'I couldn\'t tell who that mention is, so nothing was started. Pick them from Discord\'s @ list and mention me again.',
 };
 
 function pick(table, key, outcome) {
@@ -123,7 +132,7 @@ function renderUncapped(outcome) {
   switch (outcome.kind) {
     // No ✅ here: that mark is reserved for an observed Discord card (card.js).
     case 'curated': return pick(CURATED, outcome.change, outcome);
-    case 'episode': return pick(EPISODE, outcome.change, outcome);
+    case 'episode': return pick(EPISODE, outcome.solo ? `solo-${outcome.change}` : outcome.change, outcome);
     case 'standardized': return pick(STANDARDIZED, outcome.change, outcome);
     case 'refused': return `🚫 ${pick(REFUSED, outcome.reason, outcome)}`;
     case 'failed': return `❌ ${pick(FAILED, outcome.step, outcome)}`;

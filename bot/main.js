@@ -32,7 +32,7 @@ const USAGE = `Usage:
   cinemaslime-bot standardize [--dry-run]
 
 Secrets: $CREDENTIALS_DIRECTORY/discord-token (run only), brand-secret-key,
-         and cspod-intake-secret (run only, optional: Craig links).
+         and cspod-intake-secret (run only, optional: Episode intake).
 Paths:   CINEMASLIME_BOT_STATE (default /var/lib/cinemaslime-bot),
          $RUNTIME_DIRECTORY or CINEMASLIME_BOT_RUNTIME (default /run/cinemaslime-bot; the lock),
          CINEMASLIME_WEBROOT (default /var/www/cinemaslime/html),
@@ -73,8 +73,8 @@ function readConfig() {
   return config;
 }
 
-// Craig intake (ADR 0023) is optional: without config.intake { url, certSha256 }
-// and a non-empty cspod-intake-secret, a Craig link gets the intake-off reply
+// Episode intake (ADR 0023) is optional: without config.intake { url, certSha256 }
+// and a non-empty cspod-intake-secret, a Craig link or `solo` gets the intake-off reply
 // and curation is unaffected. The installer leaves an empty placeholder
 // credential, because LoadCredential= fails the unit on a missing file.
 function makeIntake(config) {

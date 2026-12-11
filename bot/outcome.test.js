@@ -16,9 +16,10 @@ test('every refusal, failure and unknown reason the Curator and parser produce h
       'craig-invalid-key', 'craig-no-rec', 'craig-recording-deleted', 'craig-rec-no-data', 'craig-invalid-rec', 'craig-other'],
     FAILED: ['capture', 'read-curation', 'presence-gate', 'publish', 'save-local', 'render', 'verify-html', 'internal',
       'craig', 'editor', 'editor-cert', 'editor-auth', 'editor-response', 'intake-off'],
-    UNKNOWN: ['no-link', 'not-an-essay', 'bad-slug', 'bad-name', 'rename-needs-slug', 'craig-needs-key', 'two-links'],
+    UNKNOWN: ['no-link', 'not-an-essay', 'bad-slug', 'bad-name', 'rename-needs-slug', 'craig-needs-key', 'two-links',
+      'solo-needs-title', 'solo-many-people', 'solo-unknown-user'],
     CURATED: ['added', 'renamed', 'unchanged'],
-    EPISODE: ['created', 'exists'],
+    EPISODE: ['created', 'exists', 'solo-created', 'solo-exists'],
     STANDARDIZED: ['standardized', 'unchanged'],
   };
   for (const [table, keys] of Object.entries(produced)) {
@@ -114,13 +115,26 @@ test('every way an intake can stop says what stopped it', () => {
     [{ kind: 'failed', step: 'editor-cert', detail: 'certificate AB' }, /^❌ .*doesn't match the pinned fingerprint, so I sent it nothing/],
     [{ kind: 'failed', step: 'editor-auth' }, /^❌ The podcast editor refused my intake secret.*cspod-intake-secret/],
     [{ kind: 'failed', step: 'editor-response', detail: 'HTTP 400: bad body' }, /^❌ .*\(HTTP 400: bad body\), so I can't say whether an Episode was started/],
-    [{ kind: 'failed', step: 'intake-off' }, /^❌ Starting Episodes from Craig links isn't set up.*Essay links still work\.$/],
+    [{ kind: 'failed', step: 'intake-off' }, /^❌ Starting podcast Episodes \(from a Craig link or with `solo`\) isn't set up.*Essay links still work\.$/],
     [{ kind: 'unknown', reason: 'craig-needs-key' }, /^That Craig link has no key/],
     [{ kind: 'unknown', reason: 'two-links' }, /^One link per mention/],
+    [{ kind: 'unknown', reason: 'solo-many-people' }, /^A solo Episode is for one person\./],
+    [{ kind: 'unknown', reason: 'solo-unknown-user' }, /^I couldn't tell who that mention is, so nothing was started\./],
   ];
   for (const [outcome, expected] of cases) assert.match(renderOutcome(outcome), expected, JSON.stringify(outcome));
 });
 
-test('help mentions Craig links', () => {
+test('help mentions Craig links and solo Episodes', () => {
   assert.match(HELP, /craig\.horse\/rec\//);
+  assert.match(HELP, /`solo <Episode title>`/);
+});
+
+test('a solo Episode reply says not to upload yet, addresses the person it is for, and a repeat links it', () => {
+  const base = { kind: 'episode', change: 'created', episodeId: 'ep_2', url: EPISODE_URL, title: 'Ponette' };
+  assert.equal(renderOutcome({ ...base, solo: { forName: null } }),
+    "Started the solo Episode **Ponette**. Don't upload anything yet. I'll post where to upload your camera and mic files once its folder is ready.");
+  assert.equal(renderOutcome({ ...base, solo: { forName: 'Renn' } }),
+    "Started the solo Episode **Ponette** for Renn. Don't upload anything yet. I'll post where Renn should upload their camera and mic files once its folder is ready.");
+  assert.equal(renderOutcome({ ...base, change: 'exists', solo: { forName: null } }), `That solo Episode is already started.\n${EPISODE_URL}`);
+  assert.equal(renderOutcome({ kind: 'unknown', reason: 'solo-needs-title' }), 'A solo Episode needs a title: `solo <Episode title>`.');
 });

@@ -2,7 +2,8 @@
 // Incoming messages become Mentions; outgoing replies are { id, text, edit,
 // waitForCard }. The Curator never learns Discord exists.
 //
-//   Mention: { messageId, channelId, guildId, authorId, authorIsBot, content, mentionsBot }
+//   Mention: { messageId, channelId, guildId, authorId, authorIsBot, content, mentionsBot, users }
+//            users: { [id]: { username, globalName } } for the author and every user the message mentions
 //   Card:    { title, url }   embeds[0] of a MESSAGE_UPDATE for one of our replies
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { botMentionTokens } from '../src/curation-command.js';
@@ -20,7 +21,7 @@ export function isAuthorized(mention, config) {
     && (config.allowedUserIds.length === 0 || config.allowedUserIds.includes(mention.authorId));
 }
 
-function toMention(message, botUserId, botRoleId) {
+export function toMention(message, botUserId, botRoleId) {
   return {
     messageId: message.id,
     channelId: message.channelId,
@@ -30,6 +31,8 @@ function toMention(message, botUserId, botRoleId) {
     content: message.content,
     // A reply that pings the bot is not a request; only a written <@bot> or <@&its role> is.
     mentionsBot: botMentionTokens(botUserId, botRoleId).some((token) => message.content.includes(token)),
+    users: Object.fromEntries([message.author, ...message.mentions.users.values()]
+      .map((user) => [user.id, { username: user.username, globalName: user.globalName ?? null }])),
   };
 }
 
