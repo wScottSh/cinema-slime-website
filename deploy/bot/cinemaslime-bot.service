@@ -21,7 +21,7 @@ TimeoutStopSec=90
 # $CREDENTIALS_DIRECTORY. Never in the environment or on a command line.
 LoadCredential=discord-token:/etc/cinemaslime-bot/credentials/discord-token
 LoadCredential=brand-secret-key:/etc/cinemaslime-bot/credentials/brand-secret-key
-# Optional: empty until the operator provides it (Craig links get the intake-off
+# Optional: empty until the operator provides it (Craig links and solo get the intake-off
 # reply). The installer creates the empty file, since a missing one fails the unit.
 LoadCredential=cspod-intake-secret:/etc/cinemaslime-bot/credentials/cspod-intake-secret
 

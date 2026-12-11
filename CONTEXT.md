@@ -78,6 +78,11 @@ It acts only when a brand member asks it to, always edits the newest Curation (n
 ## Craig Recording
 The recording of one podcast session, made in Discord by the Craig recording bot, from which a new Episode is produced.
 A brand member hands a Craig Recording to the Curator with its link, and the Curator passes it to the podcast editor, which starts the Episode. Handing the same recording over twice starts it once; the second time answers with the Episode already started.
+An Episode can also start with no Craig Recording, as a Solo Episode.
+
+## Solo Episode
+An Episode made by one person who records their own camera and mic, so it starts with a title and no Craig Recording.
+A brand member asks the Curator for one by title, for themselves or for one other member they name, and the Curator passes it to the podcast editor, which starts the Episode and later says where that person uploads their files.
 
 ## Curation Run
 One request to the Curator carried through to its answer: the Essay's content secured, the Curation changed if it needed to be, the Essay Page's Link Preview in place and checked.

@@ -5,9 +5,10 @@
 //   { kind: 'rename', link, slug }
 //   { kind: 'standardize', dryRun }   CLI only: parseMention never yields it
 //   { kind: 'intake', craig: { id, key }, title? }   a Craig recording to start an Episode from (ADR 0023)
+//   { kind: 'intake', solo: { userId }, title }   a solo Episode with no recording; userId null means the author
 //   { kind: 'help' }
 //   { kind: 'unknown', reason }   reason: no-link | not-an-essay | bad-slug | bad-name | rename-needs-slug
-//                                         | craig-needs-key | two-links
+//                                         | craig-needs-key | two-links | solo-needs-title | solo-many-people
 //
 // link is { coordinate, naddr? }: the Essay's kind:30023 coordinate, plus the
 // naddr it came from when there was one (its relay hints help capture).
@@ -106,12 +107,32 @@ function parseIntake(text) {
   return command;
 }
 
+const USER_MENTION = /^<@!?(\d+)>$/;
+
+// `@bot solo [@someone] <title>`: a solo Episode for the author, or for the
+// one other user mentioned. Read before name:/slug:, so a title may hold either.
+function parseSolo(text) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const rest = words.filter((w) => !USER_MENTION.test(w));
+  if (!/^solo$/i.test(rest[0] ?? '')) return null;
+  const titleWords = rest.slice(1);
+  if (titleWords.some((w) => parseLink(unwrap(w)))) return { kind: 'unknown', reason: 'two-links' };
+  const userIds = [...new Set(words.map((w) => w.match(USER_MENTION)?.[1]).filter(Boolean))];
+  if (userIds.length > 1) return { kind: 'unknown', reason: 'solo-many-people' };
+  // The editor refuses a title over 120 characters.
+  const title = titleWords.join(' ').slice(0, 120).trim();
+  if (!title) return { kind: 'unknown', reason: 'solo-needs-title' };
+  return { kind: 'intake', solo: { userId: userIds[0] ?? null }, title };
+}
+
 // `@bot <link> [slug:x] [name:Y | name:"Y Z"]`, `@bot <link> rename slug:x`,
-// `@bot <craig link> [title]`, `@bot help`.
+// `@bot <craig link> [title]`, `@bot solo [@someone] <title>`, `@bot help`.
 export function parseMention(content, botUserId, botRoleId = null) {
   const text = botMentionTokens(botUserId, botRoleId).reduce((t, token) => t.replaceAll(token, ' '), String(content ?? ''));
   const intake = parseIntake(text);
   if (intake) return intake;
+  const solo = parseSolo(text);
+  if (solo) return solo;
   const name = valueOf([...text.matchAll(NAME)][0])?.trim();
   const slug = valueOf([...text.matchAll(SLUG)][0]);
   const rest = text.replace(NAME, ' ').replace(SLUG, ' ');
