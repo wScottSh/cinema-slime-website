@@ -3,6 +3,7 @@
 **Date**: 2026-10-07
 **Status**: accepted
 **Amends**: ADR 0021 (the Curator)
+**Amended**: 2026-12-10, decision 6 (solo Episodes)
 **Context**: A podcast session is recorded in Discord by Craig, which DMs a link like `https://craig.horse/rec/<id>?key=<key>`. The cs-pod-editor, which turns a Craig recording into an Episode, runs on Unicron, not on the droplet. The ask: @mention the Curator with the Craig link in #admin-convos, the way an Essay link is curated, and have the editor start the Episode.
 
 ---
@@ -20,14 +21,14 @@
 
 ### 2. The daemon routes intake to `bot/intake.js`; the journal and the reply are shared
 
-`createMentionHandler` sends an intake to `intake.run(command, mention)` and every other command to `curator.run`. The 👀 reaction, the per-message journal, and the one reply work the same for both, so a redelivered mention is not handled twice. The editor is also idempotent on the Craig id: a replay after a crash gets `200` and the `exists` reply.
+`createMentionHandler` sends an intake (a Craig link, or a solo Episode per decision 6) to `intake.run(command, mention)` and every other command to `curator.run`. The 👀 reaction, the per-message journal, and the one reply work the same for both, so a redelivered mention is not handled twice. The editor is also idempotent on the Craig id: a replay after a crash gets `200` and the `exists` reply.
 
 `bot/intake.js` makes one `POST https://10.77.0.2:8790/api/intake` with `{ craig, discord: { guildId, channelId, messageId, authorId }, title? }` and a bearer secret, and maps the answer to an Outcome. Each variant has its own template in `bot/outcome.js`:
 
 | Editor answer | Outcome |
 |---|---|
-| `201` | `episode` `created`: the Episode's title (the editor's, else the mention's), and not to upload video until the editor posts the upload folder |
-| `200` | `episode` `exists`: the link |
+| `201` | `episode` `created` (solo: `solo-created`, decision 6): the Episode's title (the editor's, else the mention's), and not to upload video until the editor posts the upload folder |
+| `200` | `episode` `exists` (solo: `solo-exists`): the link |
 | `422` with `invalid_key`, `no_rec`, `recording_deleted`, `rec_no_data`, `invalid_rec` | `refused` `craig-<code>`, one message per code |
 | `422` with another code | `refused` `craig-other`, naming the code |
 | `422` with `craig_unreachable` | `failed` `craig` |
@@ -55,14 +56,26 @@ When the editor's certificate is replaced, `intake.certSha256` must change with 
 
 The droplet is `10.77.0.1` on the `cspod` WireGuard tunnel and may open TCP to `10.77.0.2:8790` and nothing else. The bot still opens no listening socket (ADR 0021): it is a client of the editor, as it is of Discord and the relays.
 
+### 6. A solo Episode is the same intake with a person in place of a recording
+
+*Amended 2026-12-10.* Some Episodes have one person and no Craig recording: they record camera and mic themselves. `@Curator solo <Episode title>` starts one.
+
+- `parseMention` reads `solo` right after a Craig link and before `name:` and `slug:`, so a title holding `name:` or quotes is the title as written. A Craig link anywhere in the message still wins, and `solo` is then part of its title. `solo` counts only as the first word other than user mentions.
+- The parser yields `{ kind: 'intake', solo: { userId }, title }`. `userId` is the one other user the message mentions (`<@id>` or `<@!id>`, never the bot), whose token is not part of the title; it is `null` when no other user is mentioned, meaning the author. The title is required and cut to 120 characters. More than one other user is `unknown` (`solo-many-people`), no title is `unknown` (`solo-needs-title`), and a Nostr link among the words is `two-links`.
+- The parser sees only text, so the names come from the Gateway message. The Discord adapter adds `users: { [id]: { username, globalName } }` to every Mention, for the author and every user in `message.mentions.users`. A replay fetches the message again and gets the same map. A mentioned id missing from it (a typed `<@id>` Discord did not resolve) is `unknown` (`solo-unknown-user`) and nothing is sent.
+- The body is `{ solo: { id, username, globalName }, discord, title }` with no `craig` key, on the same URL, secret and pin. The editor answers `201` or `200` as for a Craig link (a `200` means this message already started it), `400` for a bad body, and never `422`; a solo `422` is `editor-response`, so a Craig refusal can never be the reply.
+- A solo `episode` Outcome carries `solo: { forName }`. `forName` is `null` for the author's own Episode, else the person's global name, or their username when they have none. The `created` reply says not to upload anything yet and, for someone else, names them. As after a Craig intake, the editor posts the upload folder itself.
+
 ## Alternatives considered
 
 - **The editor reads Discord itself.** A second bot in the channel would need its own token and its own redelivery handling, and two bots would answer the same mention. Lost on duplication.
 - **Trust the self-signed certificate as a CA** (`ca: <pem>`). The certificate names no host, so Node's hostname check would still have to be replaced, and the droplet would hold a PEM instead of one line of config. Lost on size: the fingerprint pin is the same trust in less.
+- **A `solo:` option parsed with `name:` and `slug:`.** A title with a quote or `name:` would be refused as `bad-name` or lose words. Lost to a leading verb read first.
+- **Look up the mentioned user through the Discord API.** The Gateway message already carries every mentioned user's username and global name. Lost on an extra request that adds nothing.
 - **Pick the Craig link when a Nostr link is also present.** The Nostr link would become part of the Episode title. Lost to refusing.
 
 ## Consequences
 
-- Starting an Episode is one mention, and the reply arrives as soon as the editor answers (at most 20 s).
+- Starting an Episode, from Craig or solo, is one mention, and the reply arrives as soon as the editor answers (at most 20 s).
 - A rotated editor certificate or secret breaks intake until the droplet config or credential is updated; the reply names which one.
 - The Curator now depends on a host it does not control for one command. An editor or tunnel outage gets the `editor` reply and changes nothing else.
