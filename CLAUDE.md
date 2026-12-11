@@ -14,4 +14,4 @@ Single-context layout. Read `CONTEXT.md` at the repo root for the project's ubiq
 
 ### Curating Essays
 
-Agents never publish the Curation or hold the brand key. To curate, @mention the Cinema Slime Curator bot in #admin-convos; the break-glass `cinemaslime-bot` CLI runs on the droplet. See `docs/curation-workflow.md` and ADR 0021. The same bot starts a podcast Episode from a Craig recording link (ADR 0023).
+Agents never publish the Curation or hold the brand key. To curate, @mention the Cinema Slime Curator bot in #admin-convos; the break-glass `cinemaslime-bot` CLI runs on the droplet. See `docs/curation-workflow.md` and ADR 0021. The same bot starts a podcast Episode from a Craig recording link, or a solo Episode from `solo <Episode title>` (ADR 0023).

@@ -144,6 +144,51 @@ test('a Craig link without a usable key is not an intake', () => {
   }
 });
 
+const RENN = '1500000000000000002';
+const ODA = '1500000000000000003';
+
+test('`solo <title>` starts a solo Episode for the author, in any case', () => {
+  for (const content of [`<@${BOT}> solo Ponette`, `<@${BOT}> SOLO Ponette`, `<@!${BOT}>   Solo   Ponette  `]) {
+    assert.deepEqual(parseMention(content, BOT), { kind: 'intake', solo: { userId: null }, title: 'Ponette' }, content);
+  }
+});
+
+test('one other user mentioned makes the solo Episode theirs, and their mention is not part of the title', () => {
+  assert.deepEqual(parseMention(`<@${BOT}> solo <@${RENN}> Ponette`, BOT), { kind: 'intake', solo: { userId: RENN }, title: 'Ponette' });
+  assert.deepEqual(parseMention(`<@${BOT}> <@!${RENN}> solo Ponette 1996`, BOT), { kind: 'intake', solo: { userId: RENN }, title: 'Ponette 1996' });
+  assert.deepEqual(parseMention(`<@${BOT}> solo Ponette <@${RENN}> <@${RENN}>`, BOT), { kind: 'intake', solo: { userId: RENN }, title: 'Ponette' });
+});
+
+test('a solo Episode for two other users is refused', () => {
+  assert.deepEqual(parseMention(`<@${BOT}> solo <@${RENN}> <@${ODA}> Ponette`, BOT), { kind: 'unknown', reason: 'solo-many-people' });
+});
+
+test('a solo Episode needs a title', () => {
+  for (const content of [`<@${BOT}> solo`, `<@${BOT}> solo   `, `<@${BOT}> solo <@${RENN}>`]) {
+    assert.deepEqual(parseMention(content, BOT), { kind: 'unknown', reason: 'solo-needs-title' }, content);
+  }
+});
+
+test('a solo mention with a Nostr link is refused rather than putting the link in the title', () => {
+  assert.deepEqual(parseMention(`<@${BOT}> solo Ponette ${NADDR}`, BOT), { kind: 'unknown', reason: 'two-links' });
+  assert.deepEqual(parseMention(`<@${BOT}> solo <https://njump.me/${NADDR}>`, BOT), { kind: 'unknown', reason: 'two-links' });
+});
+
+test('a solo title keeps name:, slug: and quotes as written, cut to 120 characters', () => {
+  assert.deepEqual(parseMention(`<@${BOT}> solo The "name:" game slug:x`, BOT), { kind: 'intake', solo: { userId: null }, title: 'The "name:" game slug:x' });
+  assert.deepEqual(parseMention(`<@${BOT}> solo name:"Jo`, BOT), { kind: 'intake', solo: { userId: null }, title: 'name:"Jo' });
+  assert.equal(parseMention(`<@${BOT}> solo ${'x'.repeat(130)}`, BOT).title, 'x'.repeat(120));
+});
+
+test('"solo" anywhere but first is an ordinary curation request', () => {
+  assert.deepEqual(parseMention(`<@${BOT}> ${NADDR} solo`, BOT), { kind: 'curate', link: LINK });
+  assert.deepEqual(parseMention(`<@${BOT}> Ponette solo`, BOT), { kind: 'unknown', reason: 'no-link' });
+});
+
+test('a Craig link wins over solo: the word becomes part of the Craig Episode title', () => {
+  assert.deepEqual(parseMention(`<@${BOT}> solo ${CRAIG} Ponette`, BOT), { kind: 'intake', craig: RECORDING, title: 'solo Ponette' });
+});
+
 test('a Craig link with a second link of either kind is refused rather than guessing which was meant', () => {
   for (const content of [`${CRAIG} ${NADDR}`, `<https://njump.me/${NADDR}> ${CRAIG}`, `${CRAIG} ${CRAIG.replace('craig.horse', 'craig.chat')}`]) {
     assert.deepEqual(parseMention(`<@${BOT}> ${content}`, BOT), { kind: 'unknown', reason: 'two-links' }, content);

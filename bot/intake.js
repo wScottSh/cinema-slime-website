@@ -1,7 +1,7 @@
-// Starts a podcast Episode in the cs-pod-editor from a Craig recording
-// (ADR 0023). The editor runs on Unicron and is reached only over the cspod
-// WireGuard tunnel; it answers once, and posts everything after that to the
-// channel itself.
+// Starts a podcast Episode in the cs-pod-editor, from a Craig recording or as
+// a solo Episode with no recording (ADR 0023). The editor runs on Unicron and
+// is reached only over the cspod WireGuard tunnel; it answers once, and posts
+// everything after that to the channel itself.
 //
 //   createIntake({ url, certSha256, secret }).run(command, mention) -> Outcome
 //
@@ -106,19 +106,19 @@ function parseJson(text) {
 
 // The editor's answer, read once against the contract. Anything off-contract
 // is editor-response, so no reply claims more than the editor said.
-function outcomeOf({ status, text }, title) {
+function outcomeOf({ status, text }, command) {
   const body = parseJson(text) ?? {};
   if (status === 200 || status === 201) {
     if (typeof body.episodeId !== 'string' || !/^https:\/\//.test(body.url ?? '')) {
       return { kind: 'failed', step: 'editor-response', detail: `HTTP ${status} without an episodeId and url` };
     }
     const outcome = { kind: 'episode', change: status === 201 ? 'created' : 'exists', episodeId: body.episodeId, url: body.url };
-    const named = typeof body.title === 'string' && body.title ? body.title : title;
+    const named = typeof body.title === 'string' && body.title ? body.title : command.title;
     if (named) outcome.title = named;
     return outcome;
   }
   if (status === 401) return { kind: 'failed', step: 'editor-auth' };
-  if (status === 422 && typeof body.code === 'string') {
+  if (status === 422 && command.craig && typeof body.code === 'string') {
     if (body.code === 'craig_unreachable') return { kind: 'failed', step: 'craig' };
     return CRAIG_REFUSALS[body.code]
       ? { kind: 'refused', reason: CRAIG_REFUSALS[body.code] }
@@ -126,6 +126,22 @@ function outcomeOf({ status, text }, title) {
   }
   if (status >= 500) return { kind: 'failed', step: 'editor', detail: `HTTP ${status}` };
   return { kind: 'failed', step: 'editor-response', detail: `HTTP ${status}${body.error ? `: ${body.error}` : ''}` };
+}
+
+// Who a solo Episode is for, from the names the Discord message carried. Null
+// when the mentioned user is not among them.
+function soloPerson(command, mention) {
+  const id = command.solo.userId ?? mention.authorId;
+  const user = mention.users?.[id];
+  return user ? { id, username: user.username, globalName: user.globalName ?? null } : null;
+}
+
+function bodyOf(command, mention, person) {
+  const discord = { guildId: mention.guildId, channelId: mention.channelId, messageId: mention.messageId, authorId: mention.authorId };
+  if (command.solo) return { solo: person, discord, title: command.title };
+  const body = { craig: { id: command.craig.id, key: command.craig.key }, discord };
+  if (command.title) body.title = command.title;
+  return body;
 }
 
 // Without a URL, a pin and a secret every intake gets the intake-off reply,
@@ -136,13 +152,14 @@ export function createIntake(config, { timeoutMs = INTAKE_TIMEOUT_MS } = {}) {
     configured: Boolean(settings),
     async run(command, mention) {
       if (!settings) return { kind: 'failed', step: 'intake-off' };
-      const body = {
-        craig: { id: command.craig.id, key: command.craig.key },
-        discord: { guildId: mention.guildId, channelId: mention.channelId, messageId: mention.messageId, authorId: mention.authorId },
-      };
-      if (command.title) body.title = command.title;
+      const person = command.solo ? soloPerson(command, mention) : null;
+      if (command.solo && !person) return { kind: 'unknown', reason: 'solo-unknown-user' };
       try {
-        return outcomeOf(await post(settings, body, timeoutMs), command.title);
+        const outcome = outcomeOf(await post(settings, bodyOf(command, mention, person), timeoutMs), command);
+        if (outcome.kind === 'episode' && person) {
+          outcome.solo = { forName: person.id === mention.authorId ? null : person.globalName ?? person.username };
+        }
+        return outcome;
       } catch (err) {
         if (err instanceof IntakeFailure) return { kind: 'failed', step: err.step, detail: err.message };
         throw err;

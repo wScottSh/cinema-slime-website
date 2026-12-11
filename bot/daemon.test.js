@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMentionHandler, replayPending } from './daemon.js';
-import { isAuthorized } from './discord.js';
+import { isAuthorized, toMention } from './discord.js';
 import { MAX_REPLAY_AGE_MS, createJournal } from './journal.js';
 
 const BOT = '1400000000000000001';
@@ -181,4 +181,38 @@ test('a Craig link goes to the intake, never the Curator, and gets one reply', a
   assert.equal(replies(discord), 1);
   assert.match(discord.events.at(-1)[2], /^Got the Craig audio for a new Episode\. Don't upload any video yet\./);
   assert.equal(journal.get('m1').outcome, 'episode');
+});
+
+test('a solo mention goes to the intake, never the Curator, and gets one reply', async () => {
+  const discord = fakeDiscord();
+  const journal = newJournal();
+  const seen = [];
+  const curator = { run: async () => { throw new Error('the Curator must not see an intake'); } };
+  const intake = {
+    run: async (command, mention) => {
+      seen.push([command, mention.messageId]);
+      return { kind: 'episode', change: 'created', episodeId: 'ep_2', url: 'https://edit.cinemaslime.com/ep_2', title: command.title, solo: { forName: null } };
+    },
+  };
+  const solo = { ...MENTION, content: `<@${BOT}> solo name: "Ponette"` };
+  const handle = createMentionHandler({ curator, intake, discord, journal });
+  await handle(solo);
+  await handle(solo);
+  assert.deepEqual(seen, [[{ kind: 'intake', solo: { userId: null }, title: 'name: "Ponette"' }, 'm1']]);
+  assert.equal(replies(discord), 1);
+  assert.match(discord.events.at(-1)[2], /^Started the solo Episode \*\*name: "Ponette"\*\*\. Don't upload anything yet\./);
+});
+
+test('a Mention carries the names of its author and every user it mentions', () => {
+  const user = (id, username, globalName) => ({ id, username, globalName, bot: false });
+  const message = {
+    id: 'm1', channelId: 'c', guildId: 'g', content: `<@${BOT}> solo <@r> Ponette`,
+    author: user('u', 'scott', 'Scott'),
+    mentions: { users: new Map([[BOT, { ...user(BOT, 'curator', null), bot: true }], ['r', user('r', 'renn', undefined)]]) },
+  };
+  assert.deepEqual(toMention(message, BOT, null).users, {
+    u: { username: 'scott', globalName: 'Scott' },
+    [BOT]: { username: 'curator', globalName: null },
+    r: { username: 'renn', globalName: null },
+  });
 });

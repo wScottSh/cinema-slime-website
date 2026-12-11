@@ -49,11 +49,11 @@ async function editor(respond, cert = PINNED) {
   return { url, received, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
 }
 
-async function runAgainst(answer, { cert, config = {}, timeoutMs } = {}) {
+async function runAgainst(answer, { cert, config = {}, timeoutMs, command = COMMAND, mention = MENTION } = {}) {
   const server = await editor(() => answer, cert);
   try {
     const intake = createIntake({ url: server.url, certSha256: PINNED.sha256, secret: SECRET, ...config }, { timeoutMs });
-    const outcome = await intake.run(COMMAND, MENTION);
+    const outcome = await intake.run(command, mention);
     assert.doesNotThrow(() => renderOutcome(outcome), `no reply for ${JSON.stringify(outcome)}`);
     return { outcome, received: server.received };
   } finally {
@@ -155,4 +155,46 @@ test('a missing URL, pin or secret answers intake-off without touching the netwo
     assert.equal(intake.configured, false, JSON.stringify(config));
     assert.deepEqual(await intake.run(COMMAND, MENTION), { kind: 'failed', step: 'intake-off' }, JSON.stringify(config));
   }
+});
+
+const SOLO = { kind: 'intake', solo: { userId: null }, title: 'Ponette' };
+const SOLO_MENTION = {
+  ...MENTION,
+  users: { u: { username: 'scott', globalName: 'Scott' }, r: { username: 'renn', globalName: null } },
+};
+const SOLO_ANSWER = { status: 201, body: { episodeId: 'ep_2', url: EPISODE_URL, title: 'Ponette', created: true } };
+const solo = (answer, command = SOLO) => runAgainst(answer, { command, mention: SOLO_MENTION });
+
+test('a solo Episode posts the person, the mention and the title, and no craig key', async () => {
+  const { outcome, received } = await solo(SOLO_ANSWER);
+  assert.deepEqual(received[0].body, {
+    solo: { id: 'u', username: 'scott', globalName: 'Scott' },
+    discord: { guildId: 'g', channelId: 'c', messageId: 'm1', authorId: 'u' },
+    title: 'Ponette',
+  });
+  assert.equal(received[0].headers.authorization, `Bearer ${SECRET}`);
+  assert.deepEqual(outcome, { kind: 'episode', change: 'created', episodeId: 'ep_2', url: EPISODE_URL, title: 'Ponette', solo: { forName: null } });
+});
+
+test('a solo Episode for another user posts them, and the reply names them', async () => {
+  const { outcome, received } = await solo(SOLO_ANSWER, { ...SOLO, solo: { userId: 'r' } });
+  assert.deepEqual(received[0].body.solo, { id: 'r', username: 'renn', globalName: null });
+  assert.equal(received[0].body.discord.authorId, 'u');
+  assert.deepEqual(outcome.solo, { forName: 'renn' });
+});
+
+test('a solo 200 is the Episode this message already started', async () => {
+  const { outcome } = await solo({ status: 200, body: { episodeId: 'ep_2', url: EPISODE_URL, title: 'Ponette', created: true } });
+  assert.deepEqual(outcome, { kind: 'episode', change: 'exists', episodeId: 'ep_2', url: EPISODE_URL, title: 'Ponette', solo: { forName: null } });
+});
+
+test('a solo 400 is the editor refusing the body, and a 422 is off the solo contract', async () => {
+  assert.deepEqual((await solo({ status: 400, body: { error: 'solo.username missing' } })).outcome, { kind: 'failed', step: 'editor-response', detail: 'HTTP 400: solo.username missing' });
+  assert.deepEqual((await solo({ status: 422, body: { error: 'x', code: 'invalid_key' } })).outcome, { kind: 'failed', step: 'editor-response', detail: 'HTTP 422: x' });
+});
+
+test('a solo Episode for a user the message carries no name for sends nothing', async () => {
+  const { outcome, received } = await solo(SOLO_ANSWER, { ...SOLO, solo: { userId: 'nobody' } });
+  assert.deepEqual(outcome, { kind: 'unknown', reason: 'solo-unknown-user' });
+  assert.deepEqual(received, []);
 });

@@ -1,5 +1,5 @@
 // What the daemon does with one accepted mention: 👀 at once, run the
-// Curator (or, for a Craig link, the intake), then exactly one reply, then
+// Curator (or, for a Craig link or a solo Episode, the intake), then exactly one reply, then
 // (for a curated Essay) watch Discord build that reply's card. The journal makes a redelivered or crashed message
 // converge instead of repeating.
 import { parseMention } from '../src/curation-command.js';

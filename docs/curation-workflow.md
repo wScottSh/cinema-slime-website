@@ -126,6 +126,22 @@ link. The same link again answers with the existing Episode. `craig.chat` links 
 is ignored and never sent. Put one link in each mention: a Craig link and an Essay link
 together are refused.
 
+### Start a solo Episode (no Craig recording)
+
+```
+@Cinema Slime Curator solo <Episode title>
+@Cinema Slime Curator solo @someone <Episode title>
+```
+
+For one person who records their own camera and mic. The Episode is yours, or belongs to
+the one other user you mention; their mention is not part of the title. The bot passes
+it to the cs-pod-editor the same way (ADR 0023, decision 6) and replies once with the
+title and a note not to upload anything yet. The editor then posts in the channel where to
+upload the camera and mic files once the folder is ready. The title is required (up to 120
+characters) and is kept as written, `name:` and quotes included. `solo` must be the first
+word. Mentioning two other users is refused, and a Craig link in the same message wins:
+`solo` becomes part of its title.
+
 ### Re-curate a listed Essay
 
 Mentioning a listed Essay again publishes nothing. It re-renders the Essay Pages,
@@ -151,10 +167,10 @@ cinemaslime-bot standardize [--dry-run]
 systemctl start cinemaslime-bot
 ```
 
-## Craig intake setup (operator)
+## Episode intake setup (operator)
 
-Intake is optional: without it, a Craig link gets a "not set up" reply and Essays keep
-working.
+Intake is optional: without it, a Craig link or `solo` gets a "not set up" reply and Essays
+keep working. Craig and solo Episodes share this setup.
 
 1. `deploy/bot/config.json` holds `intake.url` (`https://10.77.0.2:8790/api/intake`) and
    `intake.certSha256`, the SHA-256 fingerprint of the editor's self-signed certificate.
@@ -206,7 +222,7 @@ reports `not-captured`.
 | List format (edits) | `src/curation.js` | The Curation domain type and its pure edits |
 | Trust anchor | `src/brand.js` | `BRAND_PUBKEY`, `CURATION_LIST_KIND`, `CURATION_LIST_IDENTIFIER` |
 | Curator | `bot/` | The Discord bot and break-glass CLI (ADR 0021) |
-| Craig intake | `bot/intake.js` | Forwards a Craig link to the cs-pod-editor (ADR 0023) |
+| Episode intake | `bot/intake.js` | Forwards a Craig link or a solo Episode to the cs-pod-editor (ADR 0023) |
 | Curator command workflow | `.github/workflows/curator-command.yml` | Runs CLI-only Curator commands (`standardize`) on the droplet (ADR 0022) |
 | Publish | `src/curation-publish.js` | Read, sign, presence gate, harvest |
 | Brand relay set | `src/brand.js` | `BRAND_RELAYS` — read, publish, and checks (ADR 0017) |
