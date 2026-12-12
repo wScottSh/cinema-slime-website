@@ -6,51 +6,85 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseMention } from '../src/curation-command.js';
 import { verifyDiscordCard } from './card.js';
+import { INTAKE_TIMEOUT_MS } from './intake.js';
 import { MAX_REPLAY_AGE_MS } from './journal.js';
 import { renderOutcome } from './outcome.js';
 
-// Waits before each retry of a failed thread PUT; the editor holds an
-// Episode's messages for 2 minutes before it falls back to the channel.
-export const BIND_RETRY_MS = [5_000, 15_000, 30_000, 45_000];
+// The editor holds an Episode's messages for 2 minutes before it falls back
+// to the channel. Every try at sending the thread id, waits and attempt
+// timeouts included, ends within BIND_BUDGET_MS of the first.
+export const BIND_RETRY_MS = [5_000, 15_000, 30_000];
+export const BIND_BUDGET_MS = 100_000;
 
-// handle(mention) runs one mention; handle.close() stops starting new ones
-// and resolves once every in-flight one has settled.
-export function createMentionHandler({ curator, intake, discord, journal, log = () => {}, bindRetryMs = BIND_RETRY_MS }) {
-  async function bind(outcome, threadId, attempt) {
-    try {
-      await intake.bindThread(outcome.episodeId, threadId);
-      return true;
-    } catch (err) {
-      log(`${outcome.episodeId} thread ${threadId}: PUT attempt ${attempt} failed: ${err.message}`);
-      return false;
+// The editor answers these the same however often it is asked.
+const FINAL_STATUS = new Set([400, 404]);
+
+// handle(mention) runs one mention; handle.close() stops starting new ones,
+// abandons waits between thread PUT retries, and resolves once every
+// in-flight one has settled or been left for the next start.
+export function createMentionHandler({
+  curator, intake, discord, journal, log = () => {},
+  bindRetryMs = BIND_RETRY_MS, bindBudgetMs = BIND_BUDGET_MS, now = Date.now,
+  sleep = (ms, signal) => delay(ms, undefined, { signal }),
+}) {
+  const stopping = new AbortController();
+
+  // 'bound', 'refused', 'gave-up', or 'stopped' when close() came first.
+  async function bindThread({ episodeId, threadId }) {
+    const deadline = now() + bindBudgetMs;
+    for (let attempt = 1; ; attempt += 1) {
+      const left = deadline - now();
+      if (left <= 0) return 'gave-up';
+      try {
+        await intake.bindThread(episodeId, threadId, { timeoutMs: Math.min(INTAKE_TIMEOUT_MS, left) });
+        return 'bound';
+      } catch (err) {
+        log(`${episodeId} thread ${threadId}: PUT attempt ${attempt} failed: ${err.message}`);
+        if (FINAL_STATUS.has(err.status)) return 'refused';
+      }
+      const wait = bindRetryMs[attempt - 1];
+      if (wait === undefined || now() + wait >= deadline) return 'gave-up';
+      try {
+        await sleep(wait, stopping.signal);
+      } catch {
+        return 'stopped';
+      }
     }
   }
 
-  // Where an Outcome's reply goes. Only a new Episode gets a thread; without
-  // one (no permission, a thread already on the message) the reply stays in
-  // the channel and the editor, never sent a thread id, falls back to it too.
-  // finish() runs after the reply: the PUT retries when the first try failed.
-  async function placeReply(outcome, mention) {
-    const here = { threadId: null, finish: async () => {} };
-    if (outcome.kind !== 'episode' || outcome.change !== 'created') return here;
-    let threadId;
+  // Where an Outcome's reply goes, and the Outcome as shown. A new Episode
+  // gets a thread, recorded before the reply so a replay finds it; without
+  // one (no permission, a thread already on the message, an editor without
+  // threads) the reply stays in the channel and the editor, never sent a
+  // thread id, falls back to it too. A replay's `exists` for the Episode
+  // this message already threaded is still this message's new Episode.
+  async function placeReply(outcome, mention, journaled) {
+    if (outcome.kind !== 'episode' || outcome.threadless) return { outcome, thread: null };
+    if (journaled?.episodeId === outcome.episodeId) return { outcome: { ...outcome, change: 'created' }, thread: journaled };
+    if (outcome.change !== 'created') return { outcome, thread: null };
     try {
-      threadId = await discord.startThread(mention, outcome.title ?? 'New Episode');
+      const thread = { episodeId: outcome.episodeId, threadId: await discord.startThread(mention, outcome.title ?? 'New Episode') };
+      journal.threaded(mention, thread);
+      return { outcome, thread };
     } catch (err) {
       log(`${mention.messageId}: no thread for ${outcome.episodeId}, replying in the channel: ${err.message}`);
-      return here;
+      return { outcome, thread: null };
     }
-    if (await bind(outcome, threadId, 1)) return { threadId, finish: here.finish };
-    return {
-      threadId,
-      finish: async () => {
-        for (const [i, wait] of bindRetryMs.entries()) {
-          await delay(wait);
-          if (await bind(outcome, threadId, i + 2)) return;
-        }
-        log(`${outcome.episodeId}: gave up sending thread ${threadId}; the editor posts in the channel`);
-      },
-    };
+  }
+
+  // After the reply: the editor learns the thread, then the entry is done. A
+  // stop leaves the entry replied, so the next start sends the PUT.
+  async function settle(mention, outcomeKind, thread) {
+    if (thread && !thread.bound) {
+      const result = await bindThread(thread);
+      if (result === 'stopped') {
+        log(`${thread.episodeId}: stopping; thread ${thread.threadId} is sent to the editor on the next start`);
+        return;
+      }
+      if (result === 'bound') journal.threaded(mention, { ...thread, bound: true });
+      if (result === 'gave-up') log(`${thread.episodeId}: gave up sending thread ${thread.threadId}; the editor posts in the channel`);
+    }
+    journal.finish(mention, outcomeKind);
   }
 
   async function run(command, mention) {
@@ -64,7 +98,7 @@ export function createMentionHandler({ curator, intake, discord, journal, log = 
     const entry = journal.get(mention.messageId);
     if (journal.isSettled(mention.messageId)) return;
     if (entry?.replyId) {
-      journal.finish(mention, entry.outcome);
+      await settle(mention, entry.outcome, entry.thread);
       return;
     }
     journal.begin(mention);
@@ -82,17 +116,15 @@ export function createMentionHandler({ curator, intake, discord, journal, log = 
       log(`${command.kind} threw: ${err.stack}`);
       outcome = { kind: 'failed', step: 'internal', detail: err.message, published: false };
     }
-    const place = await placeReply(outcome, mention);
-    const reply = await discord.reply(mention, renderOutcome(outcome), { threadId: place.threadId });
+    const placed = await placeReply(outcome, mention, entry?.thread);
+    const reply = await discord.reply(mention, renderOutcome(placed.outcome), { threadId: placed.thread?.threadId ?? null });
     journal.replied(mention, reply.id, outcome.kind);
     try {
       if (outcome.kind === 'curated') log(`${mention.messageId} card: ${await verifyDiscordCard(reply, outcome)}`);
-      await place.finish();
     } catch (err) {
       log(`${mention.messageId} card check failed: ${err.message}`);
-    } finally {
-      journal.finish(mention, outcome.kind);
     }
+    await settle(mention, outcome.kind, placed.thread);
   }
 
   const inFlight = new Set();
@@ -112,15 +144,23 @@ export function createMentionHandler({ curator, intake, discord, journal, log = 
   }
   handle.close = () => {
     closed = true;
+    stopping.abort();
     return Promise.allSettled([...inFlight]);
   };
   return handle;
 }
 
 // On boot, every entry a crash left unsettled. `dispatch(mention)` runs the
-// handler; entries that already replied settle without it.
+// handler; entries that already replied settle without it, except one whose
+// thread the editor has not taken yet: the handler sends the PUT, and needs
+// only the entry's ids for that.
 export async function replayPending({ journal, discord, dispatch, nowMs = Date.now(), log = () => {} }) {
   for (const entry of journal.pending()) {
+    if (entry.replyId && entry.thread && !entry.thread.bound) {
+      log(`sending ${entry.messageId}'s thread to the editor after a restart`);
+      dispatch(entry);
+      continue;
+    }
     if (entry.replyId) {
       journal.finish(entry, entry.outcome);
       continue;

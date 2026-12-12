@@ -85,7 +85,7 @@ function makeIntake(config) {
   } catch (err) {
     log(`cspod-intake-secret unreadable: ${err.message}`);
   }
-  const intake = createIntake({ ...config.intake, secret });
+  const intake = createIntake({ ...config.intake, secret }, { log });
   log(intake.configured ? `intake: ${config.intake.url}` : 'intake: off (needs intake { url, certSha256 } in config.json and the cspod-intake-secret credential)');
   return intake;
 }
@@ -127,7 +127,7 @@ async function runDaemon() {
   // Episode threads take their Movie's title once the editor has one (ADR 0023, decision 7).
   const minutes = Number(config.intake?.threadPollMinutes);
   const renamer = intake.configured
-    ? createThreadRenamer({ intake, discord, intervalMs: minutes > 0 ? minutes * 60_000 : THREAD_POLL_MS, log })
+    ? createThreadRenamer({ intake, discord, statePath: join(STATE_DIR, 'thread-names.json'), intervalMs: minutes > 0 ? minutes * 60_000 : THREAD_POLL_MS, log })
     : null;
   renamer?.start();
 

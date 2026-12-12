@@ -3,9 +3,11 @@
 //
 //   { kind: 'curated', change: 'added' | 'renamed' | 'unchanged', entry, title, url,
 //     meta, total, createdAt, previousSlug?, ignoredName? }
-//   { kind: 'episode', change: 'created' | 'exists', episodeId, url, title?, solo?, threadId? }   see EPISODE; title is the editor's,
-//                                                   else the mention's; solo: { forName } for a solo Episode, forName null when
-//                                                   it is the author's; threadId: an existing Episode's thread (exists only)
+//   { kind: 'episode', change: 'created' | 'exists', episodeId, url, title?, solo?, threadId?, threadless? }   see EPISODE;
+//                                                   title is the editor's, else the mention's; solo: { forName } for a solo
+//                                                   Episode, forName null when it is the author's; threadId: an existing
+//                                                   Episode's thread (exists only); threadless: the editor took it without
+//                                                   `thread`, so it gets none
 //   { kind: 'standardized', change: 'standardized' | 'unchanged', dryRun,
 //     rows: [{ title, from, to }], published, verified? }   CLI only, see STANDARDIZED
 //   { kind: 'refused', reason, ...detail }          see REFUSED

@@ -148,10 +148,11 @@ export async function connectDiscord({ token, config, onMention, log = () => {} 
       return thread.id;
     },
 
-    // 'renamed', 'unchanged', or 'missing' for a deleted thread. The bot
-    // created the thread, so Send Messages in Threads is enough to rename it;
-    // an archived one is unarchived in the same call, as Discord requires.
-    async renameThread(threadId, title) {
+    // 'renamed', 'unchanged', 'kept' when `from(current name)` is false, or
+    // 'missing' for a deleted thread. The bot created the thread, so Send
+    // Messages in Threads is enough to rename it; an archived one is
+    // unarchived in the same call, as Discord requires.
+    async renameThread(threadId, title, { from = () => true } = {}) {
       let thread;
       try {
         thread = await channel(threadId);
@@ -162,6 +163,7 @@ export async function connectDiscord({ token, config, onMention, log = () => {} 
       if (!thread?.isThread()) return 'missing';
       const name = threadName(title);
       if (!name || thread.name === name) return 'unchanged';
+      if (!from(thread.name)) return 'kept';
       await thread.edit({ name, ...(thread.archived && { archived: false }) });
       return 'renamed';
     },

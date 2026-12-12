@@ -3,9 +3,9 @@
 // is reached only over the cspod WireGuard tunnel; it answers once, and posts
 // everything after that to the Episode's thread itself (decision 7).
 //
-//   intake = createIntake({ url, certSha256, secret })
+//   intake = createIntake({ url, certSha256, secret }, { timeoutMs, log })
 //   intake.run(command, mention) -> Outcome
-//   intake.bindThread(episodeId, threadId)   PUT the Episode's thread id; throws IntakeFailure
+//   intake.bindThread(episodeId, threadId, { timeoutMs })   PUT the Episode's thread id; throws IntakeFailure
 //   intake.listThreads() -> [{ episodeId, threadId, title }]   throws IntakeFailure
 //
 // The editor's certificate is self-signed and names no host, so it is pinned
@@ -45,9 +45,10 @@ function settingsFrom({ url, certSha256, secret } = {}) {
 }
 
 class IntakeFailure extends Error {
-  constructor(step, detail) {
+  constructor(step, detail, status = null) {
     super(detail);
     this.step = step;
+    this.status = status;
   }
 }
 
@@ -152,9 +153,9 @@ function threadsOf({ status, text }) {
     .map(({ episodeId, threadId, title }) => ({ episodeId, threadId, title }));
 }
 
-function bodyOf(command, mention, person) {
-  // thread: hold the Episode's messages until bindThread sends its thread id.
-  const discord = { guildId: mention.guildId, channelId: mention.channelId, messageId: mention.messageId, authorId: mention.authorId, thread: true };
+// thread: hold the Episode's messages until bindThread sends its thread id.
+function bodyOf(command, mention, person, { thread }) {
+  const discord = { guildId: mention.guildId, channelId: mention.channelId, messageId: mention.messageId, authorId: mention.authorId, ...(thread && { thread: true }) };
   if (command.solo) return { solo: person, discord, title: command.title };
   const body = { craig: { id: command.craig.id, key: command.craig.key }, discord };
   if (command.title) body.title = command.title;
@@ -163,8 +164,24 @@ function bodyOf(command, mention, person) {
 
 // Without a URL, a pin and a secret every intake gets the intake-off reply,
 // and the Curator is unaffected.
-export function createIntake(config, { timeoutMs = INTAKE_TIMEOUT_MS } = {}) {
+export function createIntake(config, { timeoutMs = INTAKE_TIMEOUT_MS, log = () => {} } = {}) {
   const settings = settingsFrom(config);
+  let saidNoThreads = false;
+
+  // An editor from before threads validates `discord` strictly and answers
+  // 400 to `thread`, having created nothing, so the same POST goes again
+  // without it and that Episode has no thread.
+  async function post(command, mention, person) {
+    const first = await send(settings, { method: 'POST', body: bodyOf(command, mention, person, { thread: true }) }, timeoutMs);
+    if (first.status !== 400) return { answer: first, thread: true };
+    const answer = await send(settings, { method: 'POST', body: bodyOf(command, mention, person, { thread: false }) }, timeoutMs);
+    if (answer.status !== 400 && !saidNoThreads) {
+      saidNoThreads = true;
+      log("intake: the editor refused `thread` and took the Intake without it, so it doesn't know Episode threads; its Episodes reply in the channel");
+    }
+    return { answer, thread: false };
+  }
+
   return {
     configured: Boolean(settings),
     async run(command, mention) {
@@ -172,7 +189,9 @@ export function createIntake(config, { timeoutMs = INTAKE_TIMEOUT_MS } = {}) {
       const person = command.solo ? soloPerson(command, mention) : null;
       if (command.solo && !person) return { kind: 'unknown', reason: 'solo-unknown-user' };
       try {
-        const outcome = outcomeOf(await send(settings, { method: 'POST', body: bodyOf(command, mention, person) }, timeoutMs), command);
+        const { answer, thread } = await post(command, mention, person);
+        const outcome = outcomeOf(answer, command);
+        if (outcome.kind === 'episode' && !thread) outcome.threadless = true;
         if (outcome.kind === 'episode' && person) {
           outcome.solo = { forName: person.id === mention.authorId ? null : person.globalName ?? person.username };
         }
@@ -182,11 +201,14 @@ export function createIntake(config, { timeoutMs = INTAKE_TIMEOUT_MS } = {}) {
         throw err;
       }
     },
-    async bindThread(episodeId, threadId) {
+    async bindThread(episodeId, threadId, { timeoutMs: attemptMs = timeoutMs } = {}) {
       if (!settings) throw new IntakeFailure('intake-off', 'intake is not configured');
       const path = `/api/intake/${encodeURIComponent(episodeId)}/thread`;
-      const { status, text } = await send(settings, { method: 'PUT', path, body: { threadId } }, timeoutMs);
-      if (status !== 200) throw new IntakeFailure(status === 401 ? 'editor-auth' : 'editor-response', `HTTP ${status}${parseJson(text)?.error ? `: ${parseJson(text).error}` : ''}`);
+      const { status, text } = await send(settings, { method: 'PUT', path, body: { threadId } }, attemptMs);
+      if (status !== 200) {
+        const detail = `HTTP ${status}${parseJson(text)?.error ? `: ${parseJson(text).error}` : ''}`;
+        throw new IntakeFailure(status === 401 ? 'editor-auth' : 'editor-response', detail, status);
+      }
     },
     async listThreads() {
       if (!settings) throw new IntakeFailure('intake-off', 'intake is not configured');
