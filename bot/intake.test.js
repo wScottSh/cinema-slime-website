@@ -37,7 +37,7 @@ async function editor(respond, cert = PINNED) {
     let text = '';
     req.on('data', (chunk) => { text += chunk; });
     req.on('end', () => {
-      received.push({ method: req.method, url: req.url, headers: req.headers, body: JSON.parse(text) });
+      received.push({ method: req.method, url: req.url, headers: req.headers, body: text ? JSON.parse(text) : undefined });
       const answer = respond(req);
       if (!answer) return;
       res.writeHead(answer.status, { 'content-type': 'application/json' });
@@ -70,7 +70,7 @@ test('201 is a new Episode; the request carries the secret, the recording and th
   assert.equal(received[0].headers.authorization, `Bearer ${SECRET}`);
   assert.deepEqual(received[0].body, {
     craig: { id: '6JPyMh5Jcb5X', key: 'Kq7dummy' },
-    discord: { guildId: 'g', channelId: 'c', messageId: 'm1', authorId: 'u' },
+    discord: { guildId: 'g', channelId: 'c', messageId: 'm1', authorId: 'u', thread: true },
     title: 'Spider-Man Noir S1E9',
   });
 });
@@ -169,7 +169,7 @@ test('a solo Episode posts the person, the mention and the title, and no craig k
   const { outcome, received } = await solo(SOLO_ANSWER);
   assert.deepEqual(received[0].body, {
     solo: { id: 'u', username: 'scott', globalName: 'Scott' },
-    discord: { guildId: 'g', channelId: 'c', messageId: 'm1', authorId: 'u' },
+    discord: { guildId: 'g', channelId: 'c', messageId: 'm1', authorId: 'u', thread: true },
     title: 'Ponette',
   });
   assert.equal(received[0].headers.authorization, `Bearer ${SECRET}`);
@@ -197,4 +197,66 @@ test('a solo Episode for a user the message carries no name for sends nothing', 
   const { outcome, received } = await solo(SOLO_ANSWER, { ...SOLO, solo: { userId: 'nobody' } });
   assert.deepEqual(outcome, { kind: 'unknown', reason: 'solo-unknown-user' });
   assert.deepEqual(received, []);
+});
+
+const THREAD = '1450000000000000001';
+
+test("a 200 carries the Episode's thread when it has one", async () => {
+  const exists = await runAgainst({ status: 200, body: { episodeId: 'ep_1', url: EPISODE_URL, threadId: THREAD } });
+  assert.equal(exists.outcome.threadId, THREAD);
+  assert.match(renderOutcome(exists.outcome), new RegExp(`<#${THREAD}>`));
+  const older = await runAgainst({ status: 200, body: { episodeId: 'ep_1', url: EPISODE_URL, threadId: null } });
+  assert.equal('threadId' in older.outcome, false);
+  const soloExists = await solo({ status: 200, body: { episodeId: 'ep_2', url: EPISODE_URL, title: 'Ponette', threadId: THREAD } });
+  assert.equal(soloExists.outcome.threadId, THREAD);
+});
+
+// An editor that answers each request by method and path.
+async function withEditor(routes, use) {
+  const server = await editor((req) => routes[`${req.method} ${req.url}`] ?? { status: 404, body: { error: 'not found' } });
+  try {
+    return await use(createIntake({ url: server.url, certSha256: PINNED.sha256, secret: SECRET }), server.received);
+  } finally {
+    await server.close();
+  }
+}
+
+test("bindThread PUTs the thread id to the Episode's thread route on the intake URL's origin", async () => {
+  await withEditor({ 'PUT /api/intake/ep_1/thread': { status: 200, body: { episodeId: 'ep_1', threadId: THREAD } } }, async (intake, received) => {
+    await intake.bindThread('ep_1', THREAD);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].headers.authorization, `Bearer ${SECRET}`);
+    assert.deepEqual(received[0].body, { threadId: THREAD });
+  });
+  await withEditor({}, async (intake) => {
+    await assert.rejects(intake.bindThread('ep_1', THREAD), /HTTP 404: not found/);
+  });
+});
+
+test('listThreads reads the editor list and drops entries off the contract; a 404 throws', async () => {
+  const threads = [
+    { episodeId: 'ep_1', threadId: THREAD, title: 'Dark City' },
+    { episodeId: 'ep_2', threadId: null, title: 'Ponette' },
+    { episodeId: 'ep_3', threadId: '1450000000000000003', title: '' },
+  ];
+  await withEditor({ 'GET /api/intake/threads': { status: 200, body: { threads } } }, async (intake, received) => {
+    assert.deepEqual(await intake.listThreads(), [{ episodeId: 'ep_1', threadId: THREAD, title: 'Dark City' }]);
+    assert.equal(received[0].headers.authorization, `Bearer ${SECRET}`);
+    assert.equal(received[0].body, undefined);
+  });
+  await withEditor({}, async (intake) => {
+    await assert.rejects(intake.listThreads(), /HTTP 404 without a threads list/);
+  });
+});
+
+test('the thread routes send nothing to an unpinned certificate', async () => {
+  const server = await editor(() => ({ status: 200, body: { threads: [] } }), OTHER);
+  try {
+    const intake = createIntake({ url: server.url, certSha256: PINNED.sha256, secret: SECRET });
+    await assert.rejects(intake.listThreads(), /certificate/);
+    await assert.rejects(intake.bindThread('ep_1', THREAD), /certificate/);
+    assert.deepEqual(server.received, []);
+  } finally {
+    await server.close();
+  }
 });

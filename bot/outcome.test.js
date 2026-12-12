@@ -17,7 +17,7 @@ test('every refusal, failure and unknown reason the Curator and parser produce h
     FAILED: ['capture', 'read-curation', 'presence-gate', 'publish', 'save-local', 'render', 'verify-html', 'internal',
       'craig', 'editor', 'editor-cert', 'editor-auth', 'editor-response', 'intake-off'],
     UNKNOWN: ['no-link', 'not-an-essay', 'bad-slug', 'bad-name', 'rename-needs-slug', 'craig-needs-key', 'two-links',
-      'solo-needs-title', 'solo-many-people', 'solo-unknown-user'],
+      'solo-needs-title', 'solo-many-people', 'solo-unknown-user', 'intake-in-thread'],
     CURATED: ['added', 'renamed', 'unchanged'],
     EPISODE: ['created', 'exists', 'solo-created', 'solo-exists'],
     STANDARDIZED: ['standardized', 'unchanged'],
@@ -137,4 +137,12 @@ test('a solo Episode reply says not to upload yet, addresses the person it is fo
     "Started the solo Episode **Ponette** for Renn. Don't upload anything yet. I'll post where Renn should upload their camera and mic files once its folder is ready.");
   assert.equal(renderOutcome({ ...base, change: 'exists', solo: { forName: null } }), `That solo Episode is already started.\n${EPISODE_URL}`);
   assert.equal(renderOutcome({ kind: 'unknown', reason: 'solo-needs-title' }), 'A solo Episode needs a title: `solo <Episode title>`.');
+});
+
+test('a repeat links the Episode thread when it has one, and a mention in a thread is sent to the channel', () => {
+  const base = { kind: 'episode', change: 'exists', episodeId: 'ep_1', url: EPISODE_URL, threadId: '145' };
+  assert.equal(renderOutcome(base), `That Craig recording already has an Episode: everything about it is in <#145>.\n${EPISODE_URL}`);
+  assert.equal(renderOutcome({ ...base, solo: { forName: null } }), `That solo Episode is already started: everything about it is in <#145>.\n${EPISODE_URL}`);
+  assert.equal(renderOutcome({ kind: 'unknown', reason: 'intake-in-thread', channelId: 'c1' }),
+    "Start each Episode in <#c1>, not inside a thread: mention me there and I'll open its own thread.");
 });

@@ -1,9 +1,12 @@
 // Starts a podcast Episode in the cs-pod-editor, from a Craig recording or as
 // a solo Episode with no recording (ADR 0023). The editor runs on Unicron and
 // is reached only over the cspod WireGuard tunnel; it answers once, and posts
-// everything after that to the channel itself.
+// everything after that to the Episode's thread itself (decision 7).
 //
-//   createIntake({ url, certSha256, secret }).run(command, mention) -> Outcome
+//   intake = createIntake({ url, certSha256, secret })
+//   intake.run(command, mention) -> Outcome
+//   intake.bindThread(episodeId, threadId)   PUT the Episode's thread id; throws IntakeFailure
+//   intake.listThreads() -> [{ episodeId, threadId, title }]   throws IntakeFailure
 //
 // The editor's certificate is self-signed and names no host, so it is pinned
 // by SHA-256 fingerprint in place of CA and hostname checks. Nothing, not even
@@ -48,11 +51,12 @@ class IntakeFailure extends Error {
   }
 }
 
-// One POST over a socket whose certificate already matched the pin.
-function post({ endpoint, pin, secret }, body, timeoutMs) {
+// One request over a socket whose certificate already matched the pin. `path`
+// defaults to the intake URL's own; the thread routes sit on its origin.
+function send({ endpoint, pin, secret }, { method, path = `${endpoint.pathname}${endpoint.search}`, body }, timeoutMs) {
   const host = endpoint.hostname.replace(/^\[|\]$/g, '');
   const port = Number(endpoint.port || 443);
-  const payload = JSON.stringify(body);
+  const payload = body === undefined ? '' : JSON.stringify(body);
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (fn, value) => {
@@ -71,12 +75,12 @@ function post({ endpoint, pin, secret }, body, timeoutMs) {
       if (seen !== pin) return fail('editor-cert', `certificate ${seen ?? 'missing'}`);
       const req = request({
         createConnection: () => socket,
-        method: 'POST',
-        path: `${endpoint.pathname}${endpoint.search}`,
+        method,
+        path,
         headers: {
           host: endpoint.host,
           authorization: `Bearer ${secret}`,
-          'content-type': 'application/json',
+          ...(payload && { 'content-type': 'application/json' }),
           'content-length': Buffer.byteLength(payload),
         },
       });
@@ -113,6 +117,8 @@ function outcomeOf({ status, text }, command) {
       return { kind: 'failed', step: 'editor-response', detail: `HTTP ${status} without an episodeId and url` };
     }
     const outcome = { kind: 'episode', change: status === 201 ? 'created' : 'exists', episodeId: body.episodeId, url: body.url };
+    // null for an Episode started before threads, and always for a new one.
+    if (isSnowflake(body.threadId)) outcome.threadId = body.threadId;
     const named = typeof body.title === 'string' && body.title ? body.title : command.title;
     if (named) outcome.title = named;
     return outcome;
@@ -136,8 +142,19 @@ function soloPerson(command, mention) {
   return user ? { id, username: user.username, globalName: user.globalName ?? null } : null;
 }
 
+const isSnowflake = (value) => typeof value === 'string' && /^\d{1,20}$/.test(value);
+
+// The editor's list of Episode threads; an entry off the contract is dropped.
+function threadsOf({ status, text }) {
+  const threads = parseJson(text)?.threads;
+  if (status !== 200 || !Array.isArray(threads)) throw new IntakeFailure('editor-response', `HTTP ${status} without a threads list`);
+  return threads.filter((t) => typeof t?.episodeId === 'string' && isSnowflake(t.threadId) && typeof t.title === 'string' && t.title.trim())
+    .map(({ episodeId, threadId, title }) => ({ episodeId, threadId, title }));
+}
+
 function bodyOf(command, mention, person) {
-  const discord = { guildId: mention.guildId, channelId: mention.channelId, messageId: mention.messageId, authorId: mention.authorId };
+  // thread: hold the Episode's messages until bindThread sends its thread id.
+  const discord = { guildId: mention.guildId, channelId: mention.channelId, messageId: mention.messageId, authorId: mention.authorId, thread: true };
   if (command.solo) return { solo: person, discord, title: command.title };
   const body = { craig: { id: command.craig.id, key: command.craig.key }, discord };
   if (command.title) body.title = command.title;
@@ -155,7 +172,7 @@ export function createIntake(config, { timeoutMs = INTAKE_TIMEOUT_MS } = {}) {
       const person = command.solo ? soloPerson(command, mention) : null;
       if (command.solo && !person) return { kind: 'unknown', reason: 'solo-unknown-user' };
       try {
-        const outcome = outcomeOf(await post(settings, bodyOf(command, mention, person), timeoutMs), command);
+        const outcome = outcomeOf(await send(settings, { method: 'POST', body: bodyOf(command, mention, person) }, timeoutMs), command);
         if (outcome.kind === 'episode' && person) {
           outcome.solo = { forName: person.id === mention.authorId ? null : person.globalName ?? person.username };
         }
@@ -164,6 +181,16 @@ export function createIntake(config, { timeoutMs = INTAKE_TIMEOUT_MS } = {}) {
         if (err instanceof IntakeFailure) return { kind: 'failed', step: err.step, detail: err.message };
         throw err;
       }
+    },
+    async bindThread(episodeId, threadId) {
+      if (!settings) throw new IntakeFailure('intake-off', 'intake is not configured');
+      const path = `/api/intake/${encodeURIComponent(episodeId)}/thread`;
+      const { status, text } = await send(settings, { method: 'PUT', path, body: { threadId } }, timeoutMs);
+      if (status !== 200) throw new IntakeFailure(status === 401 ? 'editor-auth' : 'editor-response', `HTTP ${status}${parseJson(text)?.error ? `: ${parseJson(text).error}` : ''}`);
+    },
+    async listThreads() {
+      if (!settings) throw new IntakeFailure('intake-off', 'intake is not configured');
+      return threadsOf(await send(settings, { method: 'GET', path: '/api/intake/threads' }, timeoutMs));
     },
   };
 }
