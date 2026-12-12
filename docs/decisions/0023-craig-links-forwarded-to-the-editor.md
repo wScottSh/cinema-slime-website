@@ -3,7 +3,7 @@
 **Date**: 2026-10-07
 **Status**: accepted
 **Amends**: ADR 0021 (the Curator)
-**Amended**: 2026-12-10, decision 6 (solo Episodes)
+**Amended**: 2026-12-10, decision 6 (solo Episodes); 2026-12-11, decision 7 (Episode threads)
 **Context**: A podcast session is recorded in Discord by Craig, which DMs a link like `https://craig.horse/rec/<id>?key=<key>`. The cs-pod-editor, which turns a Craig recording into an Episode, runs on Unicron, not on the droplet. The ask: @mention the Curator with the Craig link in #admin-convos, the way an Essay link is curated, and have the editor start the Episode.
 
 ---
@@ -23,12 +23,12 @@
 
 `createMentionHandler` sends an intake (a Craig link, or a solo Episode per decision 6) to `intake.run(command, mention)` and every other command to `curator.run`. The 👀 reaction, the per-message journal, and the one reply work the same for both, so a redelivered mention is not handled twice. The editor is also idempotent on the Craig id: a replay after a crash gets `200` and the `exists` reply.
 
-`bot/intake.js` makes one `POST https://10.77.0.2:8790/api/intake` with `{ craig, discord: { guildId, channelId, messageId, authorId }, title? }` and a bearer secret, and maps the answer to an Outcome. Each variant has its own template in `bot/outcome.js`:
+`bot/intake.js` makes one `POST https://10.77.0.2:8790/api/intake` with `{ craig, discord: { guildId, channelId, messageId, authorId, thread: true }, title? }` and a bearer secret, and maps the answer to an Outcome (`thread` is decision 7). Each variant has its own template in `bot/outcome.js`:
 
 | Editor answer | Outcome |
 |---|---|
 | `201` | `episode` `created` (solo: `solo-created`, decision 6): the Episode's title (the editor's, else the mention's), and not to upload video until the editor posts the upload folder |
-| `200` | `episode` `exists` (solo: `solo-exists`): the link |
+| `200` | `episode` `exists` (solo: `solo-exists`): the link, and the Episode's thread when the answer's `threadId` names one (decision 7) |
 | `422` with `invalid_key`, `no_rec`, `recording_deleted`, `rec_no_data`, `invalid_rec` | `refused` `craig-<code>`, one message per code |
 | `422` with another code | `refused` `craig-other`, naming the code |
 | `422` with `craig_unreachable` | `failed` `craig` |
@@ -38,7 +38,7 @@
 | a certificate other than the pinned one | `failed` `editor-cert` |
 | no `intake` config or an empty secret | `failed` `intake-off` |
 
-The bot's job ends with that reply. The editor posts everything later (the upload folder, the ingested message, failures) to the channel through its own webhook.
+The bot's job ends with that reply, plus the thread of decision 7. The editor posts everything later (the upload folder, the ingested message, failures) through its own webhook, into the Episode's thread.
 
 ### 3. The editor's certificate is pinned by fingerprint
 
@@ -66,16 +66,35 @@ The droplet is `10.77.0.1` on the `cspod` WireGuard tunnel and may open TCP to `
 - The body is `{ solo: { id, username, globalName }, discord, title }` with no `craig` key, on the same URL, secret and pin. The editor answers `201` or `200` as for a Craig link (a `200` means this message already started it), `400` for a bad body, and never `422`; a solo `422` is `editor-response`, so a Craig refusal can never be the reply.
 - A solo `episode` Outcome carries `solo: { forName }`. `forName` is `null` for the author's own Episode, else the person's global name, or their username when they have none. The `created` reply says not to upload anything yet and, for someone else, names them. As after a Craig intake, the editor posts the upload folder itself.
 
-## Alternatives considered
+### 7. Each new Episode has its own thread
+
+*Amended 2026-12-11.* Every message about one Episode belongs in one thread named for it, not in the channel. The editor posts through a webhook and cannot create threads, so the bot creates them. This applies to Episodes started from now on; older ones stay in the channel.
+
+- The intake body's `discord` carries `thread: true`, for Craig and solo alike. The editor then holds its messages for that Episode until it gets the thread id, and after 2 minutes without one it posts in the channel.
+- After a `201`, `createMentionHandler` starts a public thread from the mention (`discord.startThread`), named by the editor's `title` (`Recording <date>` for an Episode started with no title, which the editor calls Unnamed), cut to Discord's 100 characters, with the longest auto-archive time, 7 days. It sends the id with `PUT <origin of intake.url>/api/intake/<episodeId>/thread` and `{ threadId }`, on the same pin and secret; the editor answers `200 { episodeId, threadId }`. Then it posts its reply in the thread.
+- `placeReply` in `bot/daemon.js` is the one place that decides where a reply goes: the new thread after a `201`, otherwise the mention, as before.
+- When the thread cannot be created (a missing permission, a thread already on that message), the reply goes to the channel as before, the log says why, and no `PUT` is sent: the editor falls back to the channel itself.
+- When the `PUT` fails, the reply still goes in the thread, and the `PUT` is retried 4 times over about 95 s (`BIND_RETRY_MS`), inside the editor's 2 minutes.
+- A `200` (the recording or the message already has an Episode) never makes a second thread. When the answer's `threadId` names a thread, the channel reply links it (`<#threadId>`); when it is `null` (an older Episode), the reply is as before.
+- Refusals and failures reply in the channel and make no thread, because a thread follows only a `201`.
+- An Unnamed Episode takes its film's title later, once the editor knows it. Every 5 minutes (`intake.threadPollMinutes` in `config.json`) `bot/threads.js` calls `GET <origin>/api/intake/threads`, which answers `{ threads: [{ episodeId, threadId, title }] }`, and renames each thread whose title changed. Discord allows 2 renames per thread in 10 minutes, so a thread is renamed at most once per poll, and a title equal to the last one seen makes no Discord call. A deleted thread is skipped. A failed poll (the editor down, a `404` from an older editor) is logged once until the editor answers again. The timer stops on shutdown. An archived thread is unarchived by its rename.
+- This amends ADR 0021's channel rule: a mention in a thread of the configured channel is admitted too. A Craig link or `solo` there is not sent to the editor; the reply, in that thread, says to start Episodes in the channel (`unknown` `intake-in-thread`), because a thread can only start from a channel message. Curation commands work in a thread as in the channel, with the same replies.
+- Permissions: the bot needs Create Public Threads and Send Messages in Threads in the channel. It needs no Manage Threads: Discord lets a thread's creator rename it with Send Messages in Threads.
+
 
 - **The editor reads Discord itself.** A second bot in the channel would need its own token and its own redelivery handling, and two bots would answer the same mention. Lost on duplication.
 - **Trust the self-signed certificate as a CA** (`ca: <pem>`). The certificate names no host, so Node's hostname check would still have to be replaced, and the droplet would hold a PEM instead of one line of config. Lost on size: the fingerprint pin is the same trust in less.
 - **A `solo:` option parsed with `name:` and `slug:`.** A title with a quote or `name:` would be refused as `bad-name` or lose words. Lost to a leading verb read first.
 - **Look up the mentioned user through the Discord API.** The Gateway message already carries every mentioned user's username and global name. Lost on an extra request that adds nothing.
 - **Pick the Craig link when a Nostr link is also present.** The Nostr link would become part of the Episode title. Lost to refusing.
+- **The editor creates the thread with a bot token of its own.** A second bot token, and a second Discord client, for one API call. Lost on duplication, as the editor reading Discord did.
+- **Rename the thread from a message the editor sends the bot.** The bot opens no listening socket (ADR 0021, decision 5 here), so it cannot be told. Lost to polling, which needs nothing new on the droplet.
+- **Ignore a Craig link or `solo` in a thread.** A silent mention looks like a broken bot. Lost to a one-line reply pointing at the channel.
 
 ## Consequences
 
 - Starting an Episode, from Craig or solo, is one mention, and the reply arrives as soon as the editor answers (at most 20 s).
 - A rotated editor certificate or secret breaks intake until the droplet config or credential is updated; the reply names which one.
 - The Curator now depends on a host it does not control for one command. An editor or tunnel outage gets the `editor` reply and changes nothing else.
+- Until the bot has Create Public Threads in the channel, every new Episode replies in the channel and the editor posts there after its 2-minute wait, as before threads.
+- A crash between creating a thread and its `PUT` leaves an empty thread; the replay gets a `200` with no `threadId` and replies in the channel, and the editor falls back to the channel.

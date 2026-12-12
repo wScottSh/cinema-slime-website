@@ -84,6 +84,10 @@ An Episode can also start with no Craig Recording, as a Solo Episode.
 An Episode made by one person who records their own camera and mic, so it starts with a title and no Craig Recording.
 A brand member asks the Curator for one by title, for themselves or for one other member they name, and the Curator passes it to the podcast editor, which starts the Episode and later says where that person uploads their files.
 
+## Episode Thread
+The one conversation where everything about a new Episode is said: the Curator's answer when the Episode starts, and every later message from the podcast editor about it.
+It is named for the Episode, and renamed when an Episode that started with no name (its recording date stands in) gets its film's title. Each Episode has at most one, and Episodes started before threads have none. Episodes are started in the channel, never from inside a thread.
+
 ## Curation Run
 One request to the Curator carried through to its answer: the Essay's content secured, the Curation changed if it needed to be, the Essay Page's Link Preview in place and checked.
 A Curation Run either ends with the Essay's link or says which step stopped it. Asking again for an Essay that is already Official changes nothing and answers with its link.

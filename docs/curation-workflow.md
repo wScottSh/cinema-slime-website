@@ -119,10 +119,13 @@ again. A second `standardize` reports that every slug is already standard.
 ```
 
 The bot passes the recording to the cs-pod-editor on Unicron over the `cspod` WireGuard
-tunnel (ADR 0023) and replies once with the Episode's title and a note not to upload
-video yet. The editor then posts in the channel itself: one link to the Episode's `local`
+tunnel (ADR 0023). It opens a thread on your message, named for the Episode, and replies
+there once with the Episode's title and a note not to upload video yet. Everything else
+about the Episode goes in that thread: the editor posts one link to the Episode's `local`
 upload folder once it is ready, and later that everyone's files are in, with the editor
-link. The same link again answers with the existing Episode. `craig.chat` links work too, and Craig's `delete=` key
+link. An Episode started without a title gets a thread named `Recording <date>`, renamed
+within about 5 minutes of the Episode getting its film's title. The same link again
+answers in the channel with the existing Episode and a link to its thread. `craig.chat` links work too, and Craig's `delete=` key
 is ignored and never sent. Put one link in each mention: a Craig link and an Essay link
 together are refused.
 
@@ -135,12 +138,21 @@ together are refused.
 
 For one person who records their own camera and mic. The Episode is yours, or belongs to
 the one other user you mention; their mention is not part of the title. The bot passes
-it to the cs-pod-editor the same way (ADR 0023, decision 6) and replies once with the
-title and a note not to upload anything yet. The editor then posts in the channel where to
-upload the camera and mic files once the folder is ready. The title is required (up to 120
+it to the cs-pod-editor the same way (ADR 0023, decision 6), opens the Episode's thread on
+your message, and replies there once with the title and a note not to upload anything yet.
+The editor then posts in that thread where to upload the camera and mic files once the
+folder is ready. The title is required (up to 120
 characters) and is kept as written, `name:` and quotes included. `solo` must be the first
 word. Mentioning two other users is refused, and a Craig link in the same message wins:
 `solo` becomes part of its title.
+
+### Episode threads
+
+Every Episode started from now on has its own thread (ADR 0023, decision 7); older
+Episodes stay in the channel. Start an Episode in #admin-convos itself: a Craig link or
+`solo` inside a thread gets a reply asking you to mention the bot in the channel. Curation
+works inside a thread too. If the bot cannot open a thread (see the permissions below), it
+replies in the channel, and the editor posts there after a 2-minute wait.
 
 ### Re-curate a listed Essay
 
@@ -187,6 +199,13 @@ keep working. Craig and solo Episodes share this setup.
    loads with `LoadCredential=`.
 3. On start the bot logs `intake: <url>`, or `intake: off (...)` naming what is missing
    (`journalctl -u cinemaslime-bot`).
+4. Give the bot **Create Public Threads** and **Send Messages in Threads** in #admin-convos
+   (Edit Channel, Permissions, the Cinema Slime Curator entry), or on its role in Server
+   Settings. Manage Threads is not needed: the bot renames only threads it created.
+   Without them it logs `no thread for <episode>, replying in the channel: Missing
+   Permissions` and replies in the channel.
+5. Optional: `intake.threadPollMinutes` in `deploy/bot/config.json` sets how often thread
+   names are checked against the editor (default 5).
 
 ## What a publish does
 
@@ -223,6 +242,7 @@ reports `not-captured`.
 | Trust anchor | `src/brand.js` | `BRAND_PUBKEY`, `CURATION_LIST_KIND`, `CURATION_LIST_IDENTIFIER` |
 | Curator | `bot/` | The Discord bot and break-glass CLI (ADR 0021) |
 | Episode intake | `bot/intake.js` | Forwards a Craig link or a solo Episode to the cs-pod-editor (ADR 0023) |
+| Episode threads | `bot/daemon.js` (`placeReply`), `bot/threads.js` | Opens each new Episode's thread and keeps its name current (ADR 0023, decision 7) |
 | Curator command workflow | `.github/workflows/curator-command.yml` | Runs CLI-only Curator commands (`standardize`) on the droplet (ADR 0022) |
 | Publish | `src/curation-publish.js` | Read, sign, presence gate, harvest |
 | Brand relay set | `src/brand.js` | `BRAND_RELAYS` — read, publish, and checks (ADR 0017) |
