@@ -151,8 +151,21 @@ word. Mentioning two other users is refused, and a Craig link in the same messag
 Every Episode started from now on has its own thread (ADR 0023, decision 7); older
 Episodes stay in the channel. Start an Episode in #admin-convos itself: a Craig link or
 `solo` inside a thread gets a reply asking you to mention the bot in the channel. Curation
-works inside a thread too. If the bot cannot open a thread (see the permissions below), it
+works inside a thread too. With an empty `allowedUserIds`, as in production, anyone who can
+post in a thread of #admin-convos can command the bot there; Discord grants that with Send
+Messages in Threads, apart from Send Messages in the channel. If the bot cannot open a thread (see the permissions below), it
 replies in the channel, and the editor posts there after a 2-minute wait.
+
+The bot's reply is always the first message in the thread. The bot sends the thread to
+the editor only after replying, and the editor's messages follow. If the editor does not
+take the thread within about 100 s, or the bot stops first, the editor posts in the
+channel after its 2-minute wait. A bot that stopped sends the thread when it starts again,
+and the editor's later messages go in the thread.
+
+You can rename an Episode thread. The bot renames it only when the Episode's title
+changes after that, restarts included. If the bot cannot rename a thread (it is locked,
+or the bot lost a permission), it logs it once and tries again only when the title
+changes or the bot restarts.
 
 ### Re-curate a listed Essay
 
@@ -205,7 +218,12 @@ keep working. Craig and solo Episodes share this setup.
    Without them it logs `no thread for <episode>, replying in the channel: Missing
    Permissions` and replies in the channel.
 5. Optional: `intake.threadPollMinutes` in `deploy/bot/config.json` sets how often thread
-   names are checked against the editor (default 5).
+   names are checked against the editor (default 5). The titles the bot last gave each
+   thread are kept in `/var/lib/cinemaslime-bot/thread-names.json`.
+6. Deploy the cs-pod-editor with Episode threads before the bot. A bot deployed first, or
+   an editor rolled back alone, still works: the editor answers `400` to `thread`, the bot
+   sends the Intake again without it, logs once that the editor doesn't know Episode
+   threads, and replies in the channel as before threads.
 
 ## What a publish does
 

@@ -86,7 +86,7 @@ A brand member asks the Curator for one by title, for themselves or for one othe
 
 ## Episode Thread
 The one conversation where everything about a new Episode is said: the Curator's answer when the Episode starts, and every later message from the podcast editor about it.
-It is named for the Episode, and renamed when an Episode that started with no name (its recording date stands in) gets its film's title. Each Episode has at most one, and Episodes started before threads have none. Episodes are started in the channel, never from inside a thread.
+It is named for the Episode, and renamed when the Episode's title changes, as when an Episode that started with no name (its recording date stands in) gets its film's title. A name a person gives the thread stays until the title next changes. Each Episode has at most one, and Episodes started before threads have none. Episodes are started in the channel, never from inside a thread.
 
 ## Curation Run
 One request to the Curator carried through to its answer: the Essay's content secured, the Curation changed if it needed to be, the Essay Page's Link Preview in place and checked.
