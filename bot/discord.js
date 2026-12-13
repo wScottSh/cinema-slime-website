@@ -2,20 +2,28 @@
 // Incoming messages become Mentions; outgoing replies are { id, text, edit,
 // waitForCard }. The Curator never learns Discord exists.
 //
-//   Mention: { messageId, channelId, guildId, authorId, authorIsBot, content, mentionsBot, users }
+//   Mention: { messageId, channelId, parentChannelId, guildId, authorId, authorIsBot, content, mentionsBot, users }
+//            parentChannelId: the channel a thread belongs to when the message is in a thread, else null
 //            users: { [id]: { username, globalName } } for the author and every user the message mentions
 //   Card:    { title, url }   embeds[0] of a MESSAGE_UPDATE for one of our replies
-import { Client, Events, GatewayIntentBits } from 'discord.js';
+import { Client, DiscordAPIError, Events, GatewayIntentBits, RESTJSONErrorCodes, ThreadAutoArchiveDuration } from 'discord.js';
 import { botMentionTokens } from '../src/curation-command.js';
 
 const RECENT_CARDS = 50;
+const THREAD_NAME_MAX = 100;
+
+// Discord's 1-100 character channel name, cut without splitting a surrogate pair.
+export function threadName(title) {
+  const name = String(title ?? '').trim().slice(0, THREAD_NAME_MAX);
+  return /[\uD800-\uDBFF]$/.test(name) ? name.slice(0, -1) : name;
+}
 
 // Pure. Only an explicit user mention of the bot, by a human, in the
-// configured channel. An empty allowlist admits anyone who can post there
-// (the channel itself is private).
+// configured channel or a thread of it. An empty allowlist admits anyone who
+// can post there (the channel itself is private).
 export function isAuthorized(mention, config) {
   return mention.guildId === config.guildId
-    && mention.channelId === config.channelId
+    && (mention.channelId === config.channelId || mention.parentChannelId === config.channelId)
     && !mention.authorIsBot
     && mention.mentionsBot
     && (config.allowedUserIds.length === 0 || config.allowedUserIds.includes(mention.authorId));
@@ -25,6 +33,7 @@ export function toMention(message, botUserId, botRoleId) {
   return {
     messageId: message.id,
     channelId: message.channelId,
+    parentChannelId: message.channel?.isThread?.() ? message.channel.parentId : null,
     guildId: message.guildId,
     authorId: message.author.id,
     authorIsBot: message.author.bot,
@@ -104,10 +113,12 @@ export async function connectDiscord({ token, config, onMention, log = () => {} 
       await (await channel(mention.channelId)).messages.react(mention.messageId, emoji);
     },
 
-    async reply(mention, text) {
-      const sent = await (await channel(mention.channelId)).send({
+    // A reply to the mention, or with threadId a message in that thread (which
+    // the mention started, so it cannot reply to it there).
+    async reply(mention, text, { threadId = null } = {}) {
+      const sent = await (await channel(threadId ?? mention.channelId)).send({
         content: text,
-        reply: { messageReference: mention.messageId, failIfNotExists: false },
+        ...(!threadId && { reply: { messageReference: mention.messageId, failIfNotExists: false } }),
         allowedMentions: { parse: [] },
         // Discord drops a second send with the same nonce, so a replayed run
         // does not reply twice.
@@ -125,6 +136,36 @@ export async function connectDiscord({ token, config, onMention, log = () => {} 
         waitForCard: (matches, timeoutMs) => waitForCard(sent.id, matches, timeoutMs),
       };
       return reply;
+    },
+
+    // A public thread started from the mention; resolves to its id.
+    async startThread(mention, title) {
+      const thread = await (await channel(mention.channelId)).threads.create({
+        startMessage: mention.messageId,
+        name: threadName(title),
+        autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
+      });
+      return thread.id;
+    },
+
+    // 'renamed', 'unchanged', 'kept' when `from(current name)` is false, or
+    // 'missing' for a deleted thread. The bot created the thread, so Send
+    // Messages in Threads is enough to rename it; an archived one is
+    // unarchived in the same call, as Discord requires.
+    async renameThread(threadId, title, { from = () => true } = {}) {
+      let thread;
+      try {
+        thread = await channel(threadId);
+      } catch (err) {
+        if (err instanceof DiscordAPIError && err.code === RESTJSONErrorCodes.UnknownChannel) return 'missing';
+        throw err;
+      }
+      if (!thread?.isThread()) return 'missing';
+      const name = threadName(title);
+      if (!name || thread.name === name) return 'unchanged';
+      if (!from(thread.name)) return 'kept';
+      await thread.edit({ name, ...(thread.archived && { archived: false }) });
+      return 'renamed';
     },
 
     async fetchMention(channelId, messageId) {
