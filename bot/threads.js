@@ -106,7 +106,10 @@ export function createThreadRenamer({ intake, discord, statePath, intervalMs = T
       stopped = true;
       clearInterval(timer);
       timer = null;
-      return running ? Promise.race([running, delay(stopWaitMs, undefined, { ref: false })]) : Promise.resolve();
+      if (!running) return Promise.resolve();
+      const wait = new AbortController();
+      const bound = delay(stopWaitMs, undefined, { signal: wait.signal }).catch(() => {});
+      return Promise.race([running, bound]).finally(() => wait.abort());
     },
   };
 }
