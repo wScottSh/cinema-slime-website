@@ -1,6 +1,9 @@
 // One file per Discord message the daemon accepted:
 //
-//   { messageId, channelId, startedAt, state, replyId?, outcome?, reason? }
+//   { messageId, channelId, startedAt, state, replyId?, outcome?, reason?, thread? }
+//
+//   thread: { episodeId, threadId, bound? } the Episode thread this message
+//           started (ADR 0023, decision 7); bound once the editor took its id
 //
 //   started    the Curator may be running; no reply posted yet
 //   replied    the reply (replyId) is posted; only card verification remains
@@ -38,6 +41,7 @@ export function createJournal(dir, { nowMs = Date.now } = {}) {
     get,
     isSettled: (messageId) => SETTLED.has(get(messageId)?.state),
     begin: (mention) => update(mention, { state: 'started', startedAt: get(mention.messageId)?.startedAt ?? nowMs() }),
+    threaded: (mention, thread) => update(mention, { thread }),
     replied: (mention, replyId, outcome) => update(mention, { state: 'replied', replyId, outcome }),
     finish: (mention, outcome) => update(mention, { state: 'done', outcome }),
     abandon: (mention, reason) => update(mention, { state: 'abandoned', reason }),

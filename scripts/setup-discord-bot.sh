@@ -194,7 +194,8 @@ GUILD_ID=1357557811281793054
 CHANNEL_ID=1357557812498272450
 # View Channel (1024) + Send Messages (2048) + Embed Links (16384)
 # + Read Message History (65536) + Add Reactions (64)
-PERMISSIONS=85056
+# + Create Public Threads (1<<35) + Send Messages in Threads (1<<38): Episode threads (ADR 0023)
+PERMISSIONS=309237730368
 
 mkdir -p "$HOME/.config/cinemaslime"
 chmod 700 "$HOME/.config/cinemaslime"

@@ -3,8 +3,11 @@
 //
 //   { kind: 'curated', change: 'added' | 'renamed' | 'unchanged', entry, title, url,
 //     meta, total, createdAt, previousSlug?, ignoredName? }
-//   { kind: 'episode', change: 'created' | 'exists', episodeId, url, title?, solo? }   see EPISODE; title is the editor's, else the mention's;
-//                                                   solo: { forName } for a solo Episode, forName null when it is the author's
+//   { kind: 'episode', change: 'created' | 'exists', episodeId, url, title?, solo?, threadId?, threadless? }   see EPISODE;
+//                                                   title is the editor's, else the mention's; solo: { forName } for a solo
+//                                                   Episode, forName null when it is the author's; threadId: an existing
+//                                                   Episode's thread (exists only); threadless: the editor took it without
+//                                                   `thread`, so it gets none
 //   { kind: 'standardized', change: 'standardized' | 'unchanged', dryRun,
 //     rows: [{ title, from, to }], published, verified? }   CLI only, see STANDARDIZED
 //   { kind: 'refused', reason, ...detail }          see REFUSED
@@ -40,13 +43,16 @@ const CURATED = {
   unchanged: (o) => `**${o.title}** is already listed as \`${o.entry.slug}\`.${o.ignoredName ? ` I ignored \`name:"${o.ignoredName}"\`: a listed Essay's credit doesn't change.` : ''}\n${o.url}`,
 };
 
+// <#id> renders as a link to the thread.
+const inThread = (o) => (o.threadId ? `: everything about it is in <#${o.threadId}>` : '');
+
 const EPISODE = {
   created: (o) => `Got the Craig audio for ${o.title ? `**${o.title}**` : 'a new Episode'}. Don't upload any video yet. I'll post where to upload once its folders are ready.`,
-  exists: (o) => `That Craig recording already has an Episode.\n${o.url}`,
+  exists: (o) => `That Craig recording already has an Episode${inThread(o)}.\n${o.url}`,
   'solo-created': (o) => (o.solo.forName
     ? `Started the solo Episode **${o.title}** for ${o.solo.forName}. Don't upload anything yet. I'll post where ${o.solo.forName} should upload their camera and mic files once its folder is ready.`
     : `Started the solo Episode **${o.title}**. Don't upload anything yet. I'll post where to upload your camera and mic files once its folder is ready.`),
-  'solo-exists': (o) => `That solo Episode is already started.\n${o.url}`,
+  'solo-exists': (o) => `That solo Episode is already started${inThread(o)}.\n${o.url}`,
 };
 
 const REFUSED = {
@@ -93,6 +99,7 @@ const UNKNOWN = {
   'two-links': () => 'One link per mention, please. Mention me once for each.',
   'solo-needs-title': () => 'A solo Episode needs a title: `solo <Episode title>`.',
   'solo-many-people': () => 'A solo Episode is for one person. Mention at most one other user: `solo @someone <Episode title>`.',
+  'intake-in-thread': (o) => `Start each Episode in <#${o.channelId}>, not inside a thread: mention me there and I'll open its own thread.`,
   'solo-unknown-user': () => 'I couldn\'t tell who that mention is, so nothing was started. Pick them from Discord\'s @ list and mention me again.',
 };
 

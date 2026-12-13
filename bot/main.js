@@ -24,6 +24,7 @@ import { connectDiscord } from './discord.js';
 import { createIntake } from './intake.js';
 import { createJournal } from './journal.js';
 import { renderOutcome } from './outcome.js';
+import { THREAD_POLL_MS, createThreadRenamer } from './threads.js';
 
 const USAGE = `Usage:
   cinemaslime-bot run
@@ -84,7 +85,7 @@ function makeIntake(config) {
   } catch (err) {
     log(`cspod-intake-secret unreadable: ${err.message}`);
   }
-  const intake = createIntake({ ...config.intake, secret });
+  const intake = createIntake({ ...config.intake, secret }, { log });
   log(intake.configured ? `intake: ${config.intake.url}` : 'intake: off (needs intake { url, certSha256 } in config.json and the cspod-intake-secret credential)');
   return intake;
 }
@@ -123,11 +124,20 @@ async function runDaemon() {
 
   replayPending({ journal, discord, dispatch, log }).catch((err) => log(`replay failed: ${err.stack}`));
 
+  // Episode threads take their Movie's title once the editor has one (ADR 0023, decision 7).
+  const minutes = Number(config.intake?.threadPollMinutes);
+  const renamer = intake.configured
+    ? createThreadRenamer({ intake, discord, statePath: join(STATE_DIR, 'thread-names.json'), intervalMs: minutes > 0 ? minutes * 60_000 : THREAD_POLL_MS, log })
+    : null;
+  renamer?.start();
+
   // systemd's TimeoutStopSec (90 s) must outlast this drain.
   const stop = async () => {
     log(`stopping: waiting up to ${DRAIN_MS / 1000}s for in-flight mentions`);
+    const renamerStopped = renamer?.stop();
     const drained = await Promise.race([handle.close().then(() => true), delay(DRAIN_MS).then(() => false)]);
     if (!drained) log('drain timed out; unsettled mentions replay on the next start');
+    await renamerStopped;
     await discord.close();
     curator.close();
     process.exit(0);

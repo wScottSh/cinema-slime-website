@@ -14,16 +14,21 @@ const MENTION = {
   content: `<@${BOT}> help`, mentionsBot: true,
 };
 
-function fakeDiscord({ replyFails = false, waitForCard = async () => null, messages = { m1: MENTION } } = {}) {
+function fakeDiscord({ replyFails = false, threadFails = null, waitForCard = async () => null, messages = { m1: MENTION } } = {}) {
   const events = [];
   return {
     events,
     botUserId: BOT,
     async react(m, emoji) { events.push(['react', m.messageId, emoji]); },
-    async reply(m, text) {
+    async reply(m, text, { threadId = null } = {}) {
       if (replyFails) throw new Error('Discord 503');
-      events.push(['reply', m.messageId, text]);
+      events.push(['reply', m.messageId, text, threadId]);
       return { id: `reply-${m.messageId}`, text, edit: async () => {}, waitForCard };
+    },
+    async startThread(m, title) {
+      if (threadFails) throw new Error(threadFails);
+      events.push(['thread', m.messageId, title]);
+      return `thread-${m.messageId}`;
     },
     async fetchMention(channelId, messageId) {
       events.push(['fetch', messageId]);
@@ -152,8 +157,10 @@ test('close() waits for an in-flight mention to reply, and defers a later one to
   assert.ok(!discord.events.some(([, id]) => id === 'late'), 'the late mention is neither reacted to nor replied to');
 });
 
-test('isAuthorized admits only an explicit mention by a human in the configured channel', () => {
+test('isAuthorized admits only an explicit mention by a human in the configured channel or a thread of it', () => {
   assert.equal(isAuthorized(MENTION, CONFIG), true);
+  assert.equal(isAuthorized({ ...MENTION, channelId: 't', parentChannelId: 'c' }, CONFIG), true);
+  assert.equal(isAuthorized({ ...MENTION, channelId: 't', parentChannelId: 'other' }, CONFIG), false);
   assert.equal(isAuthorized({ ...MENTION, channelId: 'other' }, CONFIG), false);
   assert.equal(isAuthorized({ ...MENTION, guildId: 'other' }, CONFIG), false);
   assert.equal(isAuthorized({ ...MENTION, authorIsBot: true }, CONFIG), false);
@@ -172,6 +179,7 @@ test('a Craig link goes to the intake, never the Curator, and gets one reply', a
       seen.push([command, mention.messageId]);
       return { kind: 'episode', change: 'created', episodeId: 'ep_1', url: 'https://edit.cinemaslime.com/ep_1' };
     },
+    bindThread: async () => {},
   };
   const craig = { ...MENTION, content: `<@${BOT}> https://craig.horse/rec/6JPyMh5Jcb5X?key=Kq7dummy&delete=xyz` };
   const handle = createMentionHandler({ curator, intake, discord, journal });
@@ -193,6 +201,7 @@ test('a solo mention goes to the intake, never the Curator, and gets one reply',
       seen.push([command, mention.messageId]);
       return { kind: 'episode', change: 'created', episodeId: 'ep_2', url: 'https://edit.cinemaslime.com/ep_2', title: command.title, solo: { forName: null } };
     },
+    bindThread: async () => {},
   };
   const solo = { ...MENTION, content: `<@${BOT}> solo name: "Ponette"` };
   const handle = createMentionHandler({ curator, intake, discord, journal });
@@ -210,9 +219,191 @@ test('a Mention carries the names of its author and every user it mentions', () 
     author: user('u', 'scott', 'Scott'),
     mentions: { users: new Map([[BOT, { ...user(BOT, 'curator', null), bot: true }], ['r', user('r', 'renn', undefined)]]) },
   };
+  assert.equal(toMention(message, BOT, null).parentChannelId, null);
+  const inThread = toMention({ ...message, channelId: 't', channel: { isThread: () => true, parentId: 'c' } }, BOT, null);
+  assert.deepEqual([inThread.channelId, inThread.parentChannelId], ['t', 'c']);
   assert.deepEqual(toMention(message, BOT, null).users, {
     u: { username: 'scott', globalName: 'Scott' },
     [BOT]: { username: 'curator', globalName: null },
     r: { username: 'renn', globalName: null },
   });
+});
+
+const CRAIG = { ...MENTION, content: `<@${BOT}> https://craig.horse/rec/6JPyMh5Jcb5X?key=Kq7dummy` };
+const NO_CURATOR = { run: async () => { throw new Error('the Curator must not see an intake'); } };
+const EPISODE = { kind: 'episode', episodeId: 'ep_1', url: 'https://edit.cinemaslime.com/ep_1' };
+
+// An intake that answers `outcome` and records each thread PUT, also into
+// `events` so its order against Discord's calls shows; the first
+// `putFailures` PUTs fail with `putStatus`.
+function fakeIntake(outcome, { putFailures = 0, putStatus = 503, events = [] } = {}) {
+  const calls = [];
+  return {
+    calls,
+    async run(command, mention) { calls.push(['run', mention.messageId]); return outcome; },
+    async bindThread(episodeId, threadId) {
+      calls.push(['put', episodeId, threadId]);
+      events.push(['put', episodeId, threadId]);
+      if (calls.filter(([kind]) => kind === 'put').length <= putFailures) throw Object.assign(new Error(`HTTP ${putStatus}`), { status: putStatus });
+    },
+  };
+}
+
+async function intakeRun(outcome, { discordOptions, intakeOptions, mention = CRAIG, journal = newJournal() } = {}) {
+  const discord = fakeDiscord(discordOptions);
+  const intake = fakeIntake(outcome, { ...intakeOptions, events: discord.events });
+  const logs = [];
+  const handle = createMentionHandler({ curator: NO_CURATOR, intake, discord, journal, log: (l) => logs.push(l), bindRetryMs: [0, 0, 0] });
+  await handle(mention);
+  return { events: discord.events.filter(([kind]) => kind !== 'react' && kind !== 'put'), order: discord.events.map(([kind]) => kind), calls: intake.calls, logs, journal };
+}
+
+test("a new Episode gets a thread named by the editor's title, the editor is sent its id, and the reply goes inside it", async () => {
+  const { events, calls } = await intakeRun({ ...EPISODE, change: 'created', title: 'Recording 2026-12-11' });
+  assert.deepEqual(events.map(([kind, , , threadId]) => [kind, threadId]), [['thread', undefined], ['reply', 'thread-m1']]);
+  assert.equal(events[0][2], 'Recording 2026-12-11');
+  assert.deepEqual(calls, [['run', 'm1'], ['put', 'ep_1', 'thread-m1']]);
+  assert.match(events[1][2], /^Got the Craig audio for \*\*Recording 2026-12-11\*\*/);
+});
+
+test('when the thread cannot be created the reply goes to the channel and the editor is sent no thread', async () => {
+  const { events, calls, logs } = await intakeRun({ ...EPISODE, change: 'created', title: 'Dark City' }, { discordOptions: { threadFails: 'Missing Permissions' } });
+  assert.deepEqual(events.map(([kind, , , threadId]) => [kind, threadId]), [['reply', null]]);
+  assert.deepEqual(calls, [['run', 'm1']]);
+  assert.ok(logs.some((l) => /no thread for ep_1, replying in the channel: Missing Permissions/.test(l)));
+});
+
+test('a failed PUT still replies in the thread and is retried until the editor takes it', async () => {
+  const { events, calls } = await intakeRun({ ...EPISODE, change: 'created', title: 'Dark City' }, { intakeOptions: { putFailures: 2 } });
+  assert.deepEqual(events.map(([kind, , , threadId]) => [kind, threadId]), [['thread', undefined], ['reply', 'thread-m1']]);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'put').length, 3);
+
+  const never = await intakeRun({ ...EPISODE, change: 'created', title: 'Dark City' }, { intakeOptions: { putFailures: 99 } });
+  assert.equal(never.calls.filter(([kind]) => kind === 'put').length, 4, 'one try and three retries, then it gives up');
+  assert.equal(never.journal.get('m1').state, 'done');
+  assert.ok(never.logs.some((l) => /gave up sending thread thread-m1/.test(l)));
+  assert.deepEqual(never.events.at(-1)[3], 'thread-m1');
+});
+
+test('an Episode that already exists is linked from the channel, by its thread when it has one, and gets no new thread', async () => {
+  const linked = await intakeRun({ ...EPISODE, change: 'exists', threadId: '1450000000000000001' });
+  assert.deepEqual(linked.events.map(([kind, , , threadId]) => [kind, threadId]), [['reply', null]]);
+  assert.match(linked.events[0][2], /<#1450000000000000001>/);
+  assert.deepEqual(linked.calls, [['run', 'm1']]);
+
+  const older = await intakeRun({ ...EPISODE, change: 'exists' });
+  assert.deepEqual(older.events.map(([kind, , , threadId]) => [kind, threadId]), [['reply', null]]);
+  assert.equal(older.events[0][2], 'That Craig recording already has an Episode.\nhttps://edit.cinemaslime.com/ep_1');
+});
+
+test('a refusal or failure replies in the channel and opens no thread', async () => {
+  for (const outcome of [{ kind: 'refused', reason: 'craig-no-rec' }, { kind: 'failed', step: 'editor', detail: 'ECONNREFUSED' }, { kind: 'failed', step: 'intake-off' }]) {
+    const { events, calls } = await intakeRun(outcome);
+    assert.deepEqual(events.map(([kind, , , threadId]) => [kind, threadId]), [['reply', null]], JSON.stringify(outcome));
+    assert.deepEqual(calls, [['run', 'm1']]);
+  }
+});
+
+test('a Craig link or solo inside a thread is answered there and sent to the channel; curation there still runs', async () => {
+  for (const content of [CRAIG.content, `<@${BOT}> solo Ponette`]) {
+    const { events, calls } = await intakeRun({ ...EPISODE, change: 'created' }, { mention: { ...MENTION, channelId: 't', parentChannelId: 'c', content } });
+    assert.deepEqual(calls, [], 'the editor is never asked');
+    assert.deepEqual(events.map(([kind, , , threadId]) => [kind, threadId]), [['reply', null]]);
+    assert.equal(events[0][2], "Start each Episode in <#c>, not inside a thread: mention me there and I'll open its own thread.");
+  }
+
+  const discord = fakeDiscord();
+  const curated = [];
+  const handle = createMentionHandler({ curator: { run: async (command) => { curated.push(command.kind); return { kind: 'help' }; } }, intake: fakeIntake(null), discord, journal: newJournal() });
+  await handle({ ...MENTION, channelId: 't', parentChannelId: 'c' });
+  assert.deepEqual(curated, ['help']);
+  assert.equal(replies(discord), 1);
+});
+
+test("the reply is in the thread before the editor is sent its id, so the editor's held messages come after it", async () => {
+  const { order, journal } = await intakeRun({ ...EPISODE, change: 'created', title: 'Dark City' });
+  assert.deepEqual(order, ['react', 'thread', 'reply', 'put']);
+  assert.deepEqual(journal.get('m1').thread, { episodeId: 'ep_1', threadId: 'thread-m1', bound: true });
+  assert.equal(journal.get('m1').state, 'done');
+});
+
+test('an Episode the editor took without `thread` replies in the channel, with no thread and no PUT', async () => {
+  const { events, calls, journal } = await intakeRun({ ...EPISODE, change: 'created', title: 'Dark City', threadless: true });
+  assert.deepEqual(events.map(([kind, , , threadId]) => [kind, threadId]), [['reply', null]]);
+  assert.match(events[0][2], /^Got the Craig audio for \*\*Dark City\*\*/);
+  assert.deepEqual(calls, [['run', 'm1']]);
+  assert.equal(journal.get('m1').thread, undefined);
+});
+
+test('a PUT the editor refuses with 400 or 404 is not retried', async () => {
+  for (const putStatus of [400, 404]) {
+    const { calls, logs, journal } = await intakeRun({ ...EPISODE, change: 'created', title: 'Dark City' }, { intakeOptions: { putFailures: 99, putStatus } });
+    assert.equal(calls.filter(([kind]) => kind === 'put').length, 1, `HTTP ${putStatus}`);
+    assert.ok(!logs.some((l) => /gave up/.test(l)));
+    assert.equal(journal.get('m1').state, 'done');
+  }
+});
+
+test('the whole thread PUT effort, attempt timeouts included, ends within the budget even when every attempt times out', async () => {
+  let clock = 0;
+  const attempts = [];
+  const intake = {
+    run: async () => ({ ...EPISODE, change: 'created', title: 'Dark City' }),
+    async bindThread(episodeId, threadId, { timeoutMs }) {
+      attempts.push({ at: clock, timeoutMs });
+      clock += timeoutMs;
+      throw new Error(`no answer within ${timeoutMs / 1000}s`);
+    },
+  };
+  const logs = [];
+  const handle = createMentionHandler({
+    curator: NO_CURATOR, intake, discord: fakeDiscord(), journal: newJournal(), log: (l) => logs.push(l),
+    now: () => clock, sleep: async (ms) => { clock += ms; },
+  });
+  await handle(CRAIG);
+  assert.ok(clock <= 100_000, `ended at ${clock} ms`);
+  assert.ok(attempts.every(({ timeoutMs }) => timeoutMs <= 20_000));
+  assert.ok(attempts.length >= 3, `${attempts.length} attempts`);
+  assert.ok(logs.some((l) => /gave up sending thread/.test(l)));
+});
+
+test('close() abandons a waiting PUT retry at once; the next start sends the PUT and settles the entry', async () => {
+  const journal = newJournal();
+  const discord = fakeDiscord();
+  const intake = fakeIntake({ ...EPISODE, change: 'created', title: 'Dark City' }, { putFailures: 1 });
+  const handle = createMentionHandler({ curator: NO_CURATOR, intake, discord, journal, bindRetryMs: [60_000] });
+  const running = handle(CRAIG);
+  while (intake.calls.filter(([kind]) => kind === 'put').length === 0) await new Promise(setImmediate);
+  const started = Date.now();
+  await handle.close();
+  await running;
+  assert.ok(Date.now() - started < 1_000, 'not held up by the 60 s wait');
+  assert.equal(journal.get('m1').state, 'replied');
+  assert.equal(journal.get('m1').thread.bound, undefined);
+
+  const next = fakeDiscord();
+  const nextIntake = fakeIntake(null, { events: next.events });
+  const restarted = createMentionHandler({ curator: NO_CURATOR, intake: nextIntake, discord: next, journal });
+  const runs = [];
+  await replayPending({ journal, discord: next, dispatch: (m) => runs.push(restarted(m)) });
+  await Promise.all(runs);
+  assert.deepEqual(nextIntake.calls, [['put', 'ep_1', 'thread-m1']]);
+  assert.deepEqual(next.events, [['put', 'ep_1', 'thread-m1']], 'no fetch, no reaction, no second reply');
+  assert.equal(journal.get('m1').state, 'done');
+  assert.equal(journal.get('m1').thread.bound, true);
+});
+
+test('a crash after the thread is made but before the reply replays into that thread, as a new Episode, and sends the PUT', async () => {
+  const journal = newJournal();
+  journal.begin(CRAIG);
+  journal.threaded(CRAIG, { episodeId: 'ep_1', threadId: 'thread-m1' });
+  const { events, order, calls } = await intakeRun({ ...EPISODE, change: 'exists', title: 'Dark City' }, { journal });
+  assert.deepEqual(order, ['react', 'reply', 'put'], 'no second thread');
+  assert.equal(events[0][3], 'thread-m1');
+  assert.match(events[0][2], /^Got the Craig audio for \*\*Dark City\*\*/);
+  assert.deepEqual(calls.at(-1), ['put', 'ep_1', 'thread-m1']);
+  assert.equal(journal.get('m1').thread.bound, true);
+
+  const other = await intakeRun({ ...EPISODE, episodeId: 'ep_9', change: 'exists' }, { journal: (() => { const j = newJournal(); j.begin(CRAIG); j.threaded(CRAIG, { episodeId: 'ep_1', threadId: 'thread-m1' }); return j; })() });
+  assert.deepEqual(other.events.map(([kind, , , threadId]) => [kind, threadId]), [['reply', null]], "another Episode's exists is not this thread's");
 });
